@@ -4,9 +4,10 @@ from logging_config import get_logger
 logger = get_logger(__name__)
 logger.setLevel("DEBUG")
 
-# "Re:", "AW:", "SV:", "RE[2]:", "Fwd:" and the like, possibly stacked.
+# "Re:", "AW:", "SV:", "RE[2]:" and the like, possibly stacked. Forwards
+# ("Fwd:") are not replies: they carry a new request in the forwarded text.
 REPLY_PREFIX_RE = re.compile(
-    r"^\s*(?:(?:re|aw|sv|antw|vs|r|res|odp|ynt|fw|fwd|wg|tr)\s*(?:\[\d+\])?\s*:\s*)+",
+    r"^\s*(?:(?:re|aw|sv|antw|vs|r|res|odp|ynt)\s*(?:\[\d+\])?\s*:\s*)+",
     re.IGNORECASE,
 )
 
@@ -16,45 +17,60 @@ AUTO_REPLY_SUBJECT_RE = re.compile(
     re.IGNORECASE,
 )
 
-# Where quoted history starts: Gmail's "On ... wrote:" (which may wrap onto a
-# second line), Outlook's "Original Message" and "From: / Sent:" blocks, and
-# Outlook's underscore separator line.
-QUOTE_START_RES = [
-    re.compile(r"^On\b[^\n]*(?:\n[^\n]*)?\bwrote:[ \t]*$", re.MULTILINE),
+# Gmail's "On ... wrote:". It may wrap onto a second line, but only an
+# attribution line (one with an address or a year) starts a wrapped one.
+GMAIL_QUOTE_RE = re.compile(
+    r"^On\b[^\n]*\bwrote:[ \t]*$|^On\b[^\n]*(?:@|\b\d{4}\b)[^\n]*\n[^\n]*\bwrote:[ \t]*$",
+    re.MULTILINE,
+)
+# In replies only: Outlook quotes without '>' after one of these.
+OUTLOOK_QUOTE_RES = [
     re.compile(r"^-{2,}\s*Original Message\s*-{2,}", re.MULTILINE | re.IGNORECASE),
     re.compile(r"^_{8,}[ \t]*$", re.MULTILINE),
-    re.compile(r"^From:[^\n]*\n(?:[^\n]*\n)?(?:Sent|Date):", re.MULTILINE | re.IGNORECASE),
+    re.compile(r"^From:[^\n]*\n(?:[^\n]*\n)?Sent:", re.MULTILINE | re.IGNORECASE),
 ]
 
-# A request in a reply: a sentence that starts with a command, optionally
-# after a greeting, "please", or "can you" / "I'd like to". A command word in
-# passing ("I'll stop by after work") is not a request.
+# A clear request in a reply: a sentence that starts with a command, after
+# at most a greeting or thanks, "please", or "can you" / "I need to". The verb
+# must stand alone ("Drop-in", "Report looks right" and "stop by" are not
+# requests).
 REPLY_REQUEST_RE = re.compile(
     r"""^\s*
-    (?:(?:hi|hello|hey|ok|okay|yes|also|and|so|actually)\b[\s,]*)*
+    (?:(?:hi|hello|hey|dear)\b(?:\s+[a-z]+)?[\s,!]+)?
+    (?:(?:thanks|thank\s+you|thx|sorry|great|ok|okay|yes|also|and|so|actually|oh|oops)\b[\s,!]*)*
     (?:(?:please|pls|plz|kindly)\s+)?
     (?:
         (?:can|could|would|will)\s+you\s+(?:please\s+)?
-      | i\s+(?:need|want)\s+(?:you\s+)?to\s+
-      | i\s+would\s+like\s+(?:you\s+)?to\s+
-      | i['\u2019]?d\s+like\s+(?:you\s+)?to\s+
+      | (?:i\s+|we\s+)?(?:need|want|have)\s+(?:you\s+)?to\s+
+      | (?:i|we)\s+would\s+like\s+(?:you\s+)?to\s+
+      | (?:i|we)['\u2019]?d\s+like\s+(?:you\s+)?to\s+
     )?
+    (?:please\s+)?
     (?P<verb>
-        cancel|remove|unregister|drop|stop(?!\s+(?:by|in|over)\b)
+        cancel|remove|unregister|withdraw
+      | stop(?!\s+(?:by|in|at|over|for|to|on|off|and)\b)
+      | drop(?!\s+(?:by|in|off|over)\b)
       | add|register|book|sign\s+\w+\s+up
-      | report|send\s+(?:me\s+|us\s+)?(?:a\s+|the\s+|my\s+)?report
-    )\b""",
+      | report(?!\s+(?:looks|is|was|seems|came|shows|showed|says|said|has|had|arrived)\b)
+      | send\s+(?:me\s+|us\s+)?(?:a\s+|the\s+|my\s+)?report
+    )
+    (?=\s|$|[,;:!?.])""",
     re.IGNORECASE | re.VERBOSE,
 )
 
+# Words that may be a request even when not phrased as one above. Not "add",
+# "stop" or "drop", which are everyday words in a chatty reply-all.
+COMMAND_WORD_RE = re.compile(r"\b(?:cancel\w*|remove|unregister|register|report)\b", re.IGNORECASE)
 
-def _strip_quoted_reply_text(body):
+
+def _strip_quoted_reply_text(body, outlook=False):
     """Return only the newest user-authored body content from reply threads."""
     if not body:
         return ""
 
     body = body.replace("\r\n", "\n").replace("\r", "\n")
-    starts = [m.start() for r in QUOTE_START_RES for m in [r.search(body)] if m]
+    patterns = [GMAIL_QUOTE_RE] + (OUTLOOK_QUOTE_RES if outlook else [])
+    starts = [m.start() for r in patterns for m in [r.search(body)] if m]
     newest = body[:min(starts)] if starts else body
     # Drop quoted lines that begin with '>'.
     lines = [line for line in newest.splitlines() if not line.lstrip().startswith(">")]
@@ -62,7 +78,7 @@ def _strip_quoted_reply_text(body):
 
 
 def _reply_request(text):
-    """The action a reply's own text asks for ("add", "remove", "report"), or None."""
+    """The action a reply's own text clearly asks for ("add", "remove", "report"), or None."""
     for sentence in re.split(r"[.!?\n]+", text):
         match = REPLY_REQUEST_RE.match(sentence)
         if not match:
@@ -70,22 +86,44 @@ def _reply_request(text):
         verb = match.group("verb").lower()
         if verb.endswith("report"):
             return "report"
-        if verb.startswith(("cancel", "remove", "unregister", "drop", "stop")):
+        if verb.startswith(("cancel", "remove", "unregister", "withdraw", "drop", "stop")):
             return "remove"
         return "add"
     return None
 
 
+_CLOCK_RE = re.compile(
+    r"(?P<h1>\d{1,2})(?::(?P<m1>\d{2}))?\s*(?P<p1>[ap])?\.?m?\.?\s*-\s*"
+    r"(?P<h2>\d{1,2})(?::(?P<m2>\d{2}))?\s*(?P<p2>[ap])",
+    re.IGNORECASE,
+)
+
+
+def _minutes(hour, minute, period):
+    return (int(hour) % 12 + (12 if period == "p" else 0)) * 60 + int(minute or 0)
+
+
 def _event_key(details):
-    """A spelling-independent key for comparing two extracted events."""
+    """(month, day, start minute, end minute) for comparing events however
+    they're spelled, or None if they can't be read."""
     if not details:
         return None
     date, time_range = details
-    match = re.search(r"([A-Za-z]{3})[A-Za-z]*\.?(?:\s*,\s*|\s+)(\d{1,2})", date)
-    if not match:
+    day = re.search(r"([A-Za-z]{3})[A-Za-z]*\.?(?:\s*,\s*|\s+)(\d{1,2})", date)
+    clock = _CLOCK_RE.search(time_range)
+    if not day or not clock:
         return None
-    times = re.sub(r"[^0-9ap]", "", time_range.lower().replace(":00", ""))
-    return match.group(1).lower(), int(match.group(2)), times
+    p2 = clock.group("p2").lower()
+    end = _minutes(clock.group("h2"), clock.group("m2"), p2)
+    if clock.group("p1"):
+        start = _minutes(clock.group("h1"), clock.group("m1"), clock.group("p1").lower())
+    else:
+        # "1-2pm" is 1pm; "11-2pm" is 11am: the start shares the end's period
+        # unless that would put it after the end.
+        start = _minutes(clock.group("h1"), clock.group("m1"), p2)
+        if start > end:
+            start = _minutes(clock.group("h1"), clock.group("m1"), "a" if p2 == "p" else "p")
+    return day.group(1).lower(), int(day.group(2)), start, end
 
 
 def is_reply(email):
@@ -109,7 +147,6 @@ def extract_user_intent(email, assumed_action="add"):
     logger.debug(f"Email body: {email.body}")
 
     subject = email.subject or ""
-    body_clean = _strip_quoted_reply_text(email.body)
 
     # Never act on or answer machine-sent mail: an out-of-office reply to the
     # bot's "Cancellation" email would otherwise cancel again, and loop.
@@ -118,9 +155,9 @@ def extract_user_intent(email, assumed_action="add"):
         return "ignore", None
 
     if is_reply(email):
-        return _reply_intent(subject, body_clean)
+        return _reply_intent(subject, _strip_quoted_reply_text(email.body, outlook=True))
 
-    corpus = subject + "\n" + body_clean
+    corpus = subject + "\n" + _strip_quoted_reply_text(email.body)
     logger.debug(f"Corpus: {corpus}")
 
     if re.search(r"\breport", corpus, re.IGNORECASE):
@@ -142,9 +179,12 @@ def extract_user_intent(email, assumed_action="add"):
 
 def _reply_intent(subject, new_text):
     """Intent of a reply, often a reply-all from someone copied on the bot's
-    answer. It is a command only when its own new text asks for something:
-    the subject is the bot's ("...Cancellation: ...") and the quoted history
-    repeats the original request, so neither counts on its own.
+    answer. Only the reply's own new text counts: the subject is the bot's
+    ("...Cancellation: ...") and quoted history repeats the original request.
+
+    A clear request is acted on. Anything that might be a request but isn't
+    clearly one gets None, so the sender is asked rather than ignored. A reply
+    that asks for nothing ("Thanks!") is ignored, so reply-alls don't loop.
     """
     logger.debug(f"Reply text: {new_text}")
     request = _reply_request(new_text)
@@ -155,18 +195,19 @@ def _reply_intent(subject, new_text):
     thread_event = extract_event_details(REPLY_PREFIX_RE.sub("", subject))
     new_event = extract_event_details(new_text)
 
-    # A different event than the thread's is a new request ("Can you do Jan 6
-    # 1-2pm instead?"); the thread's own one mentioned in passing is not.
-    if new_event and (request or _event_key(new_event) != _event_key(thread_event)):
-        action = "remove" if request == "remove" else "add"
-        logger.info(f"Detected action in reply: {action}")
-        return action, new_event
-
     if request:
-        if thread_event:
-            logger.info(f"Detected action in reply: {request} (event from subject)")
-            return request, thread_event
+        event = new_event or thread_event
+        if event:
+            logger.info(f"Detected action in reply: {request}")
+            return request, event
         logger.info("Reply asks for something but names no event.")
+        return None, None
+
+    other_event = new_event and (
+        _event_key(new_event) is None or _event_key(new_event) != _event_key(thread_event)
+    )
+    if COMMAND_WORD_RE.search(new_text) or other_event:
+        logger.info("Reply may be a request but isn't clearly one.")
         return None, None
 
     logger.info("Reply without a request ignored.")
