@@ -7,6 +7,7 @@ import json
 import sys
 from types import SimpleNamespace
 from email.message import EmailMessage
+from email.header import decode_header, make_header
 import email
 import html
 
@@ -162,7 +163,7 @@ class EmailClient:
                 msg_str = base64.urlsafe_b64decode(msg["raw"]).decode("utf-8")
                 email_message = email.message_from_string(msg_str)
 
-                subject = email_message["Subject"]
+                subject = self.clean_subject(email_message["Subject"])
                 message_id = email_message["Message-ID"]
 
                 address_fields = {
@@ -272,7 +273,7 @@ class EmailClient:
         return untagged(address) == untagged(me)
 
     @classmethod
-    def _reply_recipients(cls, email, me, user_tag):
+    def _reply_recipients(cls, email, me, user_tag, reply_all=True):
         """Reply-all recipients as (to, cc, left_off): the sender, the others on
         the email, and the others who were not copied.
 
@@ -306,6 +307,8 @@ class EmailClient:
         # email; any other one is treated like a co-recipient.
         senders = list(email.From or [])
         to = keep(senders[:1], check_allowed=False)
+        if not reply_all:
+            return to, [], []
         others = (
             senders[1:]
             + list(getattr(email, "To", None) or [])
@@ -329,9 +332,10 @@ class EmailClient:
             service = build("gmail", "v1", credentials=self.creds, cache_discovery=False)
 
             me = self.user.lower()
-            to, cc, left_off = self._reply_recipients(email, me, user_tag)
-            if not reply_all:
-                cc, left_off = [], []
+            to, cc, left_off = self._reply_recipients(email, me, user_tag, reply_all)
+            if not to:
+                logger.info(f"No one to reply to for email {email.id}; not sending.")
+                return None
             if left_off:
                 # Tell the sender, so a missing person is noticed rather than
                 # only logged. A count, not the addresses: those are whatever the
@@ -367,7 +371,7 @@ class EmailClient:
             message['From'] = from_address
             # RFC 3834: tells out-of-office responders not to answer the bot.
             message['Auto-Submitted'] = 'auto-replied'
-            message['Subject'] = subject or email.subject
+            message['Subject'] = self.clean_subject(subject or email.subject)
             message['References'] = email.message_id
             message['In-Reply-To'] = email.message_id
 
@@ -515,6 +519,18 @@ class EmailClient:
             logger.warning(f"Failed to load webmaster config {config_file}: {e}")
 
     @staticmethod
+    def clean_subject(raw):
+        """A Subject header as plain one-line text: encoded words decoded and
+        folding removed (a header value may not contain a line break)."""
+        if raw is None:
+            return ""
+        try:
+            text = str(make_header(decode_header(str(raw))))
+        except Exception:
+            text = str(raw)
+        return re.sub(r"[\r\n]+[ \t]*", " ", text).strip()
+
+    @staticmethod
     def is_auto_reply(headers):
         """True for machine-sent mail (out-of-office, vacation responders),
         which must never be acted on or answered: the answer could loop."""
@@ -522,6 +538,13 @@ class EmailClient:
         # automations (a script or mail rule sending a request).
         auto_submitted = str(headers.get("Auto-Submitted", "") or "").strip().lower()
         if auto_submitted.startswith("auto-replied"):
+            return True
+        # Exchange marks its out-of-office replies auto-generated and
+        # X-Auto-Response-Suppress; a user's own automation sending a new
+        # request has no In-Reply-To.
+        if headers.get("In-Reply-To") and (
+            auto_submitted.startswith("auto-generated") or headers.get("X-Auto-Response-Suppress")
+        ):
             return True
         if headers.get("X-Autoreply") or headers.get("X-Autorespond"):
             return True
@@ -579,8 +602,14 @@ class EmailClient:
             if not value:
                 continue
             for part in EmailClient._split_address_header(str(value)):
-                bracketed = re.findall(rf"<\s*({address_re})\s*>", part)
-                found = bracketed[-1:] if bracketed else re.findall(address_re, part)[:1]
+                if "<" in part:
+                    # Only ever the bracketed address, even one that looks
+                    # odd: falling back to the rest would read the display name.
+                    inside = re.findall(r"<([^<>]*)>", part)
+                    address = inside[-1].strip() if inside else ""
+                    found = [address] if re.fullmatch(r"[^\s@]+@[^\s@]+", address) else []
+                else:
+                    found = re.findall(address_re, part)[:1]
                 for address in found:
                     if address.lower() not in (a.lower() for a in result):
                         result.append(address)

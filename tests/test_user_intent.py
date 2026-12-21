@@ -185,3 +185,39 @@ def test_auto_reply_subject_on_a_bot_email_without_reply_headers_is_ignored():
     email = _email("Out of Office: " + CANCELLATION, "Back Monday.")
 
     assert extract_user_intent(email) == ("ignore", None)
+
+
+def test_forwarded_cancellation_with_me_too_adds_not_removes():
+    email = _email(
+        "Fwd: " + CANCELLATION,
+        "me too please\n\n---------- Forwarded message ---------\nFrom: Scheduler <s@x.com>\n"
+        "Date: Sun, Dec 20, 2026\nSubject: " + CANCELLATION + "\n\n"
+        "I am not going to register for the event.",
+    )
+
+    assert extract_user_intent(email) == ("add", ("Mon, Jan 4th", "9:30a - 11a"))
+
+
+def test_forward_with_cancel_in_own_text_removes():
+    email = _email(
+        "Fwd: " + CONFIRMATION,
+        "cancel me too\n\n---------- Forwarded message ---------\nFrom: Scheduler <s@x.com>\n"
+        "Date: Sun, Dec 20, 2026\n\nI determined I need to register at 2026-12-28 20:00.",
+    )
+
+    assert extract_user_intent(email) == ("remove", ("Mon, Jan 4th", "9:30a - 11a"))
+
+
+def test_forward_finds_event_only_in_forwarded_text():
+    email = _email(
+        "Fwd: Open gym",
+        "---------- Forwarded message ---------\nFrom: Site <n@site.com>\n\nJan 6 1-2pm open gym",
+    )
+
+    assert extract_user_intent(email) == ("add", ("Jan 6", "1-2pm"))
+
+
+def test_non_english_auto_reply_subject_is_ignored():
+    email = _reply("Réponse automatique : " + CONFIRMATION, "Contactez Sam instead", in_reply_to="<m@x>")
+
+    assert extract_user_intent(email) == ("ignore", None)

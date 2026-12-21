@@ -19,7 +19,10 @@ FORWARD_PREFIX_RE = re.compile(r"^\s*(?:fw|fwd|wg|tr)\s*:", re.IGNORECASE)
 # original subject and a colon ("Automatic reply: ..."); a person's own "Out of
 # office Dec 3" has no colon and may well be a request.
 AUTO_REPLY_SUBJECT_RE = re.compile(
-    r"^\s*(?:automatic reply|auto[- ]?reply|autoreply|out of (?:the )?office|auto)\s*:",
+    r"^\s*(?:automatic reply|auto[- ]?reply|autoreply|out of (?:the )?office|auto"
+    r"|r\u00e9ponse automatique|automatische antwort|abwesenheitsnotiz"
+    r"|respuesta autom\u00e1tica|risposta automatica|resposta autom\u00e1tica"
+    r"|automatisch antwoord|automatiskt svar|automatisk svar)\s*:",
     re.IGNORECASE,
 )
 
@@ -36,6 +39,13 @@ OUTLOOK_QUOTE_RES = [
     re.compile(r"^From:[^\n]*\n(?:[^\n]*\n)?(?:Sent|Date):", re.MULTILINE | re.IGNORECASE),
 ]
 
+# Where a forward's forwarded text starts (Gmail, Apple Mail); Outlook's
+# markers are in OUTLOOK_QUOTE_RES.
+FORWARD_START_RES = [
+    re.compile(r"^-{2,}\s*Forwarded message\s*-{2,}", re.MULTILINE | re.IGNORECASE),
+    re.compile(r"^Begin forwarded message:", re.MULTILINE | re.IGNORECASE),
+]
+
 # Words that suggest a reply was meant as a request.
 # Generous on purpose: the only effect is a "send a new email" answer to the
 # reply's sender.
@@ -46,13 +56,15 @@ REQUEST_WORD_RE = re.compile(
 )
 
 
-def _strip_quoted_reply_text(body, outlook=False):
-    """Return only the newest user-authored body content from reply threads."""
+def _strip_quoted_reply_text(body, outlook=False, forward=False):
+    """Return only the newest user-authored body content from reply threads,
+    and with forward=True only the forwarder's own text."""
     if not body:
         return ""
 
     body = body.replace("\r\n", "\n").replace("\r", "\n")
-    patterns = [GMAIL_QUOTE_RE] + (OUTLOOK_QUOTE_RES if outlook else [])
+    patterns = [GMAIL_QUOTE_RE] + (OUTLOOK_QUOTE_RES if outlook or forward else [])
+    patterns += FORWARD_START_RES if forward else []
     starts = [m.start() for r in patterns for m in [r.search(body)] if m]
     newest = body[:min(starts)] if starts else body
     # Drop quoted lines that begin with '>'.
@@ -110,6 +122,9 @@ def extract_user_intent(email, assumed_action="add"):
         logger.info("Reply without a request ignored.")
         return "ignore", None
 
+    if FORWARD_PREFIX_RE.match(subject):
+        return _forward_intent(subject, email.body, assumed_action)
+
     corpus = subject + "\n" + _strip_quoted_reply_text(email.body)
     logger.debug(f"Corpus: {corpus}")
 
@@ -124,6 +139,34 @@ def extract_user_intent(email, assumed_action="add"):
     logger.info(f"Found event date: {event_details[0]}, time range: {event_details[1]}")
 
     if re.search(r"\b(?:stop|cancel|remove)", corpus, re.IGNORECASE):
+        logger.info("Detected action: remove")
+        return "remove", event_details
+    logger.info(f"Detected action: {assumed_action}")
+    return assumed_action, event_details
+
+
+def _forward_intent(subject, body, assumed_action):
+    """A forward is a new request, but its commands come only from the
+    forwarder's own text: the forwarded email (often one of the bot's, like a
+    "Cancellation") would otherwise give its words to the forward.
+    """
+    own_text = _strip_quoted_reply_text(body, forward=True)
+    logger.debug(f"Forwarder's text: {own_text}")
+    if re.search(r"\breport", own_text, re.IGNORECASE):
+        logger.info("Detected action: report")
+        return "report", None
+
+    plain_body = (body or "").replace("\r\n", "\n")
+    event_details = (
+        extract_event_details(own_text)
+        or extract_event_details(FORWARD_PREFIX_RE.sub("", subject))
+        or extract_event_details(plain_body)
+    )
+    if not event_details:
+        logger.info("No event details found in the forward.")
+        return None, None
+
+    if re.search(r"\b(?:stop|cancel|remove)", own_text, re.IGNORECASE):
         logger.info("Detected action: remove")
         return "remove", event_details
     logger.info(f"Detected action: {assumed_action}")

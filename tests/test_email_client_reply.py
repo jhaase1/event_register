@@ -303,3 +303,48 @@ def test_quoted_comma_in_display_name_does_not_split_the_entry():
 
 def test_auto_generated_mail_from_a_users_automation_is_not_an_auto_reply():
     assert not email_client.EmailClient.is_auto_reply({"Auto-Submitted": "auto-generated"})
+
+
+def test_odd_bracketed_address_never_falls_back_to_the_display_name():
+    extract = email_client.EmailClient.extract_email_address
+
+    assert extract('"robin@x.com" <attacker@evil.com.>') == ["attacker@evil.com."]
+    assert extract('"robin@x.com" <a!b@evil.com>') == ["a!b@evil.com"]
+    assert extract('"robin@x.com" <not an address>') == []
+
+
+def test_reply_all_off_never_promotes_co_recipients(monkeypatch):
+    service = _FakeGmail()
+    monkeypatch.setattr(email_client, "build", lambda *_a, **_k: service)
+    client = email_client.EmailClient.__new__(email_client.EmailClient)
+    client.creds = object()
+    client.user = SCHEDULER
+    client.reply_to_email(
+        _original(From=[SCHEDULER], To=["robin@example.com"], Cc=["sam@example.com"]),
+        "hello", user_tag="default", reply_all=False,
+    )
+
+    assert service.sent is None
+
+
+def test_folded_and_encoded_subject_is_cleaned(monkeypatch):
+    clean = email_client.EmailClient.clean_subject
+
+    assert clean("Re: Event Registration Confirmation: Wed, Dec 3rd 6:00pm -\r\n 7:30pm") == (
+        "Re: Event Registration Confirmation: Wed, Dec 3rd 6:00pm - 7:30pm"
+    )
+    assert clean("=?utf-8?q?R=C3=A9ponse_automatique_:_hi?=") == "Réponse automatique : hi"
+
+    sent = _reply(monkeypatch, SimpleNamespace(
+        From=["john@example.com"], To=[], Cc=[], id="1", message_id="<m@x>", thread_id="t",
+        subject="Re: long -\r\n folded",
+    ))
+    assert sent["Subject"] == "Re: long - folded"
+
+
+def test_exchange_out_of_office_is_an_auto_reply():
+    is_auto = email_client.EmailClient.is_auto_reply
+
+    assert is_auto({"Auto-Submitted": "auto-generated", "In-Reply-To": "<m@x>"})
+    assert is_auto({"X-Auto-Response-Suppress": "All", "In-Reply-To": "<m@x>"})
+    assert not is_auto({"X-Auto-Response-Suppress": "All"})
