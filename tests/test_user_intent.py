@@ -298,3 +298,29 @@ def test_indented_text_in_a_new_html_email_is_not_quoted_history():
     )
 
     assert extract_user_intent(_email("Register", body)) == ("add", ("Jan 6", "1-2pm"))
+
+
+import pytest
+
+
+@pytest.mark.parametrize("text", [
+    "Thanks, but I can't make it anymore",
+    "Ok, Robin is sick and won't be there",
+    "No good for me, sorry",
+    "Not ok",
+    "Thanks!\n\nActually, can you cancel?",
+])
+def test_declines_and_requests_after_thanks_are_answered(text):
+    assert extract_user_intent(_reply("Re: " + CONFIRMATION, text)) == ("redirect", None)
+
+
+@pytest.mark.parametrize("text", [
+    "\u2764\ufe0f",
+    "\U0001f602",
+    "\U0001f389!",
+    "Thanks!\n\n-- \nRobin Ryan | Acme Corp\nCONFIDENTIAL: please notify the sender",
+    "Thanks!\n\nRobin Ryan\nAcme Corp, 12/21 office hours",
+    "Sounds good, see you there",
+])
+def test_plain_acknowledgements_and_reactions_are_ignored(text):
+    assert extract_user_intent(_reply("Re: " + CONFIRMATION, text)) == ("ignore", None)

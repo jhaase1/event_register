@@ -62,17 +62,58 @@ ACK_RE = re.compile(
     r"|\U0001F44D",
     re.IGNORECASE,
 )
-MAX_ACK_CHARS = 200
+MAX_ACK_CHARS = 120
+
+# Declining or hedging: "Thanks, but I can't make it" is not an acknowledgement.
+DECLINE_WORD_RE = re.compile(
+    r"\b(?:can['\u2019]?t|cannot|can\s+not|won['\u2019]?t|wont|not|no|unable|sick|miss\w*"
+    r"|skip\w*|anymore|unfortunately|but|however|sorry|conflict|busy|away|out)\b",
+    re.IGNORECASE,
+)
+
+# Where a signature starts: the "-- " delimiter, or a mobile client's line.
+SIGNATURE_START_RE = re.compile(
+    r"^(?:--[ \t]*$|Sent from my\b|Get Outlook for\b|Sent from Mail for\b)",
+    re.MULTILINE | re.IGNORECASE,
+)
+
+
+def _is_acknowledgement(text):
+    """True for a reply that only acknowledges ("Thanks!", "Sounds good, see
+    you there", an emoji reaction). Its first paragraph must be a short ack
+    with no request or decline in it, and no later paragraph may hold one;
+    the signature is left out."""
+    signature = SIGNATURE_START_RE.search(text)
+    text = (text[:signature.start()] if signature else text).strip()
+    if not text:
+        return False
+    if not re.search(r"[^\W_]", text):
+        # Only emoji and punctuation, like a Gmail emoji reaction.
+        return True
+    first, _, rest = text.partition("\n\n")
+    if len(first) > MAX_ACK_CHARS or not ACK_RE.search(first):
+        return False
+    if DATE_MENTION_RE.search(first):
+        return False
+    # Later paragraphs are often a signature without a delimiter, where a
+    # bare date ("12/21 office hours") means nothing: only words count there.
+    return not any(
+        REQUEST_VERB_RE.search(part) or DECLINE_WORD_RE.search(part) or extract_event_details(part)
+        for part in (first, rest)
+    )
 
 # Words that suggest a reply was meant as a request.
 # Generous on purpose: the only effect is a "send a new email" answer to the
 # reply's sender, and missing a request leaves them thinking it's handled.
 # Includes a date with no time range ("Jan 6 at 1pm", "1/6").
-REQUEST_WORD_RE = re.compile(
+REQUEST_VERB_RE = re.compile(
     r"\b(?:cancel\w*|remove|unregister|register|report|add|book|stop|drop|sign\w*"
     r"|unsubscribe|waitlist|wait\s*list|instead|switch|change|move|too|also|as\s+well"
-    r"|please|can\s+you|could\s+you|would\s+you)\b"
-    r"|\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+\d{1,2}(?:st|nd|rd|th)?\b"
+    r"|please|can\s+you|could\s+you|would\s+you)\b",
+    re.IGNORECASE,
+)
+DATE_MENTION_RE = re.compile(
+    r"\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+\d{1,2}(?:st|nd|rd|th)?\b"
     r"|\b\d{1,2}/\d{1,2}\b",
     re.IGNORECASE,
 )
@@ -159,17 +200,10 @@ def extract_user_intent(email, assumed_action="add"):
     if is_reply(email):
         new_text = _strip_quoted_reply_text(email.body, outlook=True)
         logger.debug(f"Reply text: {new_text}")
-        # Only a short, plain acknowledgement is archived quietly. Anything
-        # else, including an empty body we couldn't read, may be a request:
-        # answer it rather than leave the sender thinking it's handled.
-        is_ack = (
-            new_text
-            and len(new_text) <= MAX_ACK_CHARS
-            and ACK_RE.search(new_text)
-            and not REQUEST_WORD_RE.search(new_text)
-            and not extract_event_details(new_text)
-        )
-        if is_ack:
+        # Only a plain acknowledgement is archived quietly. Anything else,
+        # including an empty body we couldn't read, may be a request: answer
+        # it rather than leave the sender thinking it's handled.
+        if _is_acknowledgement(new_text):
             logger.info("Reply is an acknowledgement; archiving without answering.")
             return "ignore", None
         logger.info("Reply may be a request; asking for a new email.")

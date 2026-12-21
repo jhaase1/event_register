@@ -201,7 +201,8 @@ class EmailClient:
         logger.debug(f"Authenticated user email: {self.user}")
 
     def is_sender_authorized(self, sender_email, auth_label="Scheduler"):
-        """Checks if the sender is a contact with the label 'Scheduler'."""
+        """Checks if the sender is one of the account's contacts. (auth_label
+        is not enforced: any contact passes.)"""
         logger.info(f"Checking if sender {sender_email} is authorized...")
         logger.debug(f"Sender email: {sender_email}")
         if not self.creds:
@@ -213,13 +214,24 @@ class EmailClient:
 
         try:
             service = build("people", "v1", credentials=self.creds, cache_discovery=False)
-            results = (
-                service.people()
-                .connections()
-                .list(resourceName="people/me", personFields="emailAddresses,metadata")
-                .execute()
-            )
-            connections = results.get("connections", [])
+            # Every page: a contact past the first page must still count.
+            connections, page_token = [], None
+            while True:
+                results = (
+                    service.people()
+                    .connections()
+                    .list(
+                        resourceName="people/me",
+                        personFields="emailAddresses,metadata",
+                        pageSize=1000,
+                        pageToken=page_token,
+                    )
+                    .execute()
+                )
+                connections += results.get("connections", [])
+                page_token = results.get("nextPageToken")
+                if not page_token:
+                    break
 
             for person in connections:
                 email_addresses = person.get("emailAddresses", [])

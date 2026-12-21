@@ -76,3 +76,36 @@ def test_authenticate_email_fails_fast_when_noninteractive(monkeypatch, tmp_path
         client.authenticate_email(token_file=str(token_file))
 
     assert not token_file.exists()
+
+
+class _FakePeople:
+    def __init__(self, pages):
+        self.pages = pages
+        self.tokens = []
+
+    def people(self):
+        return self
+
+    def connections(self):
+        return self
+
+    def list(self, resourceName, personFields, pageSize, pageToken=None):
+        self.tokens.append(pageToken)
+        self.current = self.pages[len(self.tokens) - 1]
+        return self
+
+    def execute(self):
+        return self.current
+
+
+def test_contacts_check_reads_every_page(monkeypatch):
+    service = _FakePeople([
+        {"connections": [{"emailAddresses": [{"value": "a@x.com"}]}], "nextPageToken": "p2"},
+        {"connections": [{"emailAddresses": [{"value": "robin@x.com"}]}]},
+    ])
+    monkeypatch.setattr(email_client, "build", lambda *_a, **_k: service)
+    client = email_client.EmailClient.__new__(email_client.EmailClient)
+    client.creds = object()
+
+    assert client.is_sender_authorized("robin@x.com") is True
+    assert service.tokens == [None, "p2"]
