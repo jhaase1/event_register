@@ -17,7 +17,11 @@ REPLY_PREFIX_RE = re.compile(
 )
 # Forwards carry a new request in the forwarded text, even when the mail
 # client kept the original's In-Reply-To header.
-FORWARD_PREFIX_RE = re.compile(r"^\s*(?:fw|fwd|wg|tr)\s*:", re.IGNORECASE)
+# English, German (WG), French (TR), Spanish (RV), Italian (I), Nordic (VB,
+# VS, VL, FS), Portuguese (ENC), Polish (PD), Dutch (Doorst).
+FORWARD_PREFIX_RE = re.compile(
+    r"^\s*(?:fw|fwd|wg|tr|rv|i|vb|vs|vl|fs|enc|pd|doorst)\s*:", re.IGNORECASE
+)
 
 # Out-of-office replies whose headers didn't say so. Responders prefix the
 # original subject and a colon ("Automatic reply: ..."); a person's own "Out of
@@ -152,14 +156,27 @@ def _strip_quoted_reply_text(body, outlook=False, forward=False):
     return "\n".join(lines).strip()
 
 
+def is_forward(email):
+    """A forward: a forward prefix, or (without a reply prefix) a body with a
+    forward marker. Gmail forwards may carry In-Reply-To, and some localized
+    prefixes are unknown, so the marker counts too."""
+    subject = email.subject or ""
+    if FORWARD_PREFIX_RE.match(subject):
+        return True
+    if REPLY_PREFIX_RE.match(subject):
+        return False
+    body = (email.body or "").replace("\r\n", "\n")
+    return any(r.search(body) for r in FORWARD_START_RES)
+
+
 def is_reply(email):
     """A reply answers another email: a reply prefix ("Re:") or an
     In-Reply-To/References header. Some clients drop the header, and many of
     the bot's answers keep the request's own subject, so the prefix alone
     counts. Forwards are not replies."""
-    subject = email.subject or ""
-    if FORWARD_PREFIX_RE.match(subject):
+    if is_forward(email):
         return False
+    subject = email.subject or ""
     return bool(REPLY_PREFIX_RE.match(subject) or getattr(email, "in_reply_to", None))
 
 
@@ -209,7 +226,7 @@ def extract_user_intent(email, assumed_action="add"):
         logger.info("Reply may be a request; asking for a new email.")
         return "redirect", None
 
-    if FORWARD_PREFIX_RE.match(subject):
+    if is_forward(email):
         return _forward_intent(subject, email.body, assumed_action)
 
     corpus = subject + "\n" + _strip_quoted_reply_text(email.body)
@@ -249,18 +266,25 @@ def _forward_intent(subject, body, assumed_action):
     subject_text = FORWARD_PREFIX_RE.sub("", subject)
     logger.debug(f"Forwarder's text: {own_text}")
 
-    def command(text):
+    def commands(text):
+        found = set()
         if re.search(r"\breport", text, re.IGNORECASE):
-            return "report"
+            found.add("report")
         if re.search(r"\b(?:stop|cancel|remove)", text, re.IGNORECASE):
-            return "remove"
-        return None
+            found.add("remove")
+        if re.search(r"\b(?:register|sign\s+(?:\w+\s+)?up|add|book)\b", text, re.IGNORECASE):
+            found.add("add")
+        return found
 
-    action = command(own_text)
+    own = commands(own_text)
+    if len(own) > 1:
+        logger.info(f"Forwarder's text asks for several things ({sorted(own)}); asking.")
+        return None, None
+    action = next(iter(own), None)
     if action == "report":
         logger.info("Detected action: report")
         return "report", None
-    if action is None and (command(subject_text) or command(forwarded)):
+    if action is None and (commands(subject_text) - {"add"} or commands(forwarded) - {"add"}):
         logger.info("Forwarded text holds a command the forwarder didn't give; asking.")
         return None, None
 
@@ -273,10 +297,34 @@ def _forward_intent(subject, body, assumed_action):
     if not event_details:
         logger.info("No single clear event in the forward.")
         return None, None
+    # "The Jan 13 one" with no time: a date named by the forwarder that isn't
+    # the event found means they want something else. Ask.
+    named = _month_days(own_text)
+    if named and not (_month_days(event_details[0]) & named):
+        logger.info("Forwarder names a different date than the event found; asking.")
+        return None, None
 
     action = action or assumed_action
     logger.info(f"Detected action: {action}")
     return action, event_details
+
+
+_MONTHS = {m: i for i, m in enumerate(
+    ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"), 1
+)}
+
+
+def _month_days(text):
+    """Every (month, day) the text mentions, as numbers."""
+    found = set()
+    for match in DATE_MENTION_RE.finditer(text or ""):
+        words = re.match(r"([a-z]{3})[a-z]*\.?\s+(\d{1,2})", match.group(0), re.IGNORECASE)
+        if words:
+            found.add((_MONTHS[words.group(1).lower()], int(words.group(2))))
+        else:
+            month, day = match.group(0).split("/")
+            found.add((int(month), int(day)))
+    return found
 
 
 def extract_event_details(text):

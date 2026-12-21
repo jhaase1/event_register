@@ -324,3 +324,45 @@ def test_declines_and_requests_after_thanks_are_answered(text):
 ])
 def test_plain_acknowledgements_and_reactions_are_ignored(text):
     assert extract_user_intent(_reply("Re: " + CONFIRMATION, text)) == ("ignore", None)
+
+
+FORWARD_MARK = "\n\n---------- Forwarded message ---------\nFrom: S <s@x.com>\n\n"
+
+
+def test_forward_with_register_me_ignores_cancellation_boilerplate():
+    email = _email(
+        "Fwd: Open gym",
+        "Register me" + FORWARD_MARK + "Open gym Jan 6 1-2pm. Cancellations must be made 24 hours ahead.",
+    )
+
+    action, details = extract_user_intent(email)
+
+    assert action == "add"
+    assert details[0] == "Jan 6"
+
+
+def test_localized_forward_prefix_is_a_forward():
+    email = _email("RV: " + CANCELLATION, "yo tambien" + FORWARD_MARK + "I am not going to register.")
+
+    assert extract_user_intent(email) == (None, None)
+
+
+def test_forward_marker_without_prefix_is_a_forward():
+    email = _email("Open gym", "Register me" + FORWARD_MARK + "Open gym Jan 6 1-2pm")
+
+    assert extract_user_intent(email) == ("add", ("Jan 6", "1-2pm"))
+
+
+def test_forward_naming_a_different_date_asks_back():
+    email = _email(
+        "Fwd: Open gym",
+        "Can you sign me up for the Jan 13 one instead?" + FORWARD_MARK + "Open gym Jan 6 1-2pm",
+    )
+
+    assert extract_user_intent(email) == (None, None)
+
+
+def test_forward_naming_the_same_date_is_acted_on():
+    email = _email("Fwd: Open gym", "Sign me up for the Jan 6 one" + FORWARD_MARK + "Open gym Jan 6 1-2pm")
+
+    assert extract_user_intent(email) == ("add", ("Jan 6", "1-2pm"))

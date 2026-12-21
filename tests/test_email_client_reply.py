@@ -38,11 +38,10 @@ def _reply(monkeypatch, original, user_tag="default", scheduler=SCHEDULER, allow
     client = email_client.EmailClient.__new__(email_client.EmailClient)
     client.creds = object()
     client.user = scheduler
-    # The contacts check: by default the same people as the user's config.
+    # The contact list (the real matcher runs on it): by default the same
+    # people as the user's config.
     in_contacts = allowed if contacts is None else contacts
-    client.is_sender_authorized = lambda address: email_client.EmailClient._mailbox(address) in {
-        email_client.EmailClient._mailbox(a) for a in in_contacts
-    }
+    client._contacts_cache = {email_client.EmailClient._mailbox(a) for a in in_contacts}
     client.reply_to_email(original, "hello", user_tag=user_tag)
     raw = base64.urlsafe_b64decode(service.sent["raw"])
     return email_lib.message_from_bytes(raw, policy=policy.default)
@@ -501,3 +500,66 @@ def test_hostile_inputs_parse_quickly():
     _strip_quoted_reply_text("On " + "@" * 50000, outlook=True)
 
     assert time.perf_counter() - start < 5
+
+
+def test_contact_stored_with_another_gmail_spelling_is_copied(monkeypatch):
+    sent = _reply(monkeypatch, _original(
+        From=["john@example.com"], To=[SCHEDULER, "Robin.Ryan@gmail.com"],
+    ), allowed={"robinryan@gmail.com"}, contacts={"robinryan@gmail.com"})
+
+    assert sent["Cc"] == "Robin.Ryan@gmail.com"
+
+
+def test_unreadable_contacts_say_unconfirmed_not_unauthorized(monkeypatch):
+    service = _FakeGmail()
+    monkeypatch.setattr(email_client, "build", lambda *_a, **_k: service)
+    monkeypatch.setattr(
+        "user_config.load_user_config",
+        lambda tag: {"email": "owner@example.com", "authorized_senders": ["robin@example.com"]},
+    )
+    client = email_client.EmailClient.__new__(email_client.EmailClient)
+    client.creds = object()
+    client.user = SCHEDULER
+    client._contact_mailboxes = lambda: None
+    client.reply_to_email(
+        _original(From=["john@example.com"], To=[SCHEDULER, "robin@example.com"]),
+        "hello", user_tag="default",
+    )
+    sent = email_lib.message_from_bytes(
+        base64.urlsafe_b64decode(service.sent["raw"]), policy=policy.default
+    )
+
+    assert sent["Cc"] is None
+    assert "couldn't confirm" in _text(sent)
+
+
+def test_contacts_are_read_once_per_client(monkeypatch):
+    calls = []
+
+    class People:
+        def people(self):
+            return self
+
+        def connections(self):
+            return self
+
+        def list(self, **_kwargs):
+            calls.append(1)
+            return self
+
+        def execute(self):
+            return {"connections": [{"emailAddresses": [{"value": "a@x.com"}]}]}
+
+    monkeypatch.setattr(email_client, "build", lambda *_a, **_k: People())
+    client = email_client.EmailClient.__new__(email_client.EmailClient)
+    client.creds = object()
+
+    assert client.is_sender_authorized("a@x.com")
+    assert not client.is_sender_authorized("b@x.com")
+    assert len(calls) == 1
+
+
+def test_single_quoted_display_name_repeating_the_address_is_fine():
+    assert email_client.EmailClient.extract_email_address("'robin@x.com' <robin@x.com>") == [
+        "robin@x.com"
+    ]

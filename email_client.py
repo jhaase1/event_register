@@ -200,22 +200,17 @@ class EmailClient:
         logger.info(f"Authenticated as {self.user}")
         logger.debug(f"Authenticated user email: {self.user}")
 
-    def is_sender_authorized(self, sender_email, auth_label="Scheduler"):
-        """Checks if the sender is one of the account's contacts. (auth_label
-        is not enforced: any contact passes.)"""
-        logger.info(f"Checking if sender {sender_email} is authorized...")
-        logger.debug(f"Sender email: {sender_email}")
+    def _contact_mailboxes(self):
+        """The mailboxes of every contact (all pages), loaded once per client.
+        Returns None when they can't be read, which is not the same as no."""
+        cached = getattr(self, "_contacts_cache", None)
+        if cached is not None:
+            return cached
         if not self.creds:
             self.authenticate_email()
-
-        if isinstance(sender_email, list):
-            assert len(sender_email) == 1, "Only one sender email is allowed."
-            sender_email = sender_email[0]
-
         try:
             service = build("people", "v1", credentials=self.creds, cache_discovery=False)
-            # Every page: a contact past the first page must still count.
-            connections, page_token = [], None
+            mailboxes, page_token = set(), None
             while True:
                 results = (
                     service.people()
@@ -228,24 +223,35 @@ class EmailClient:
                     )
                     .execute()
                 )
-                connections += results.get("connections", [])
+                for person in results.get("connections", []):
+                    for email_object in person.get("emailAddresses", []):
+                        value = email_object.get("value", "")
+                        if "@" in value:
+                            mailboxes.add(self._mailbox(value))
                 page_token = results.get("nextPageToken")
                 if not page_token:
                     break
-
-            for person in connections:
-                email_addresses = person.get("emailAddresses", [])
-                for email_object in email_addresses:
-                    email = email_object.get("value", "")
-                    if email.lower() == sender_email.lower():
-                        logger.info(f"Sender {sender_email} is authorized.")
-                        return True
-            logger.info(f"Sender {sender_email} is not authorized.")
-            return False
-
         except HttpError as error:
-            logger.info(f"An error occurred: {error}")
-            return False
+            logger.info(f"An error occurred reading contacts: {error}")
+            return None
+        self._contacts_cache = mailboxes
+        return mailboxes
+
+    def is_sender_authorized(self, sender_email, auth_label="Scheduler"):
+        """Checks if the sender is one of the account's contacts, comparing
+        mailboxes as the authorized-senders check does. (auth_label is not
+        enforced: any contact passes.) False when contacts can't be read."""
+        logger.info(f"Checking if sender {sender_email} is authorized...")
+        if isinstance(sender_email, list):
+            assert len(sender_email) == 1, "Only one sender email is allowed."
+            sender_email = sender_email[0]
+
+        mailboxes = self._contact_mailboxes()
+        if mailboxes is not None and self._mailbox(sender_email) in mailboxes:
+            logger.info(f"Sender {sender_email} is authorized.")
+            return True
+        logger.info(f"Sender {sender_email} is not authorized.")
+        return False
 
     def read_new_emails(self, raw_email=False):
         """Reads new unread emails from the user's Gmail inbox."""
@@ -476,7 +482,7 @@ class EmailClient:
                 who = "1 person" if count == 1 else f"{count} people"
                 note = (
                     f"I didn't copy {who} from your email on this reply because "
-                    "they aren't authorized for this account."
+                    "I couldn't confirm they're authorized for this account."
                 )
                 reply_plaintext = f"{reply_plaintext}\n\n{note}"
                 if reply_html:
@@ -730,8 +736,8 @@ class EmailClient:
         brackets = re.findall(r"<([^<>]*)>", entry)
         outside = re.sub(r"<[^<>]*>", " ", entry)
         outside_tokens = [
-            t.strip(",;") for t in outside.split()
-            if re.fullmatch(r"[^\s@<>\"]+@[^\s@<>\"]+\.[^\s@<>\"]+", t.strip(",;"))
+            t.strip(",;'\"") for t in outside.split()
+            if re.fullmatch(r"[^\s@<>\"']+@[^\s@<>\"']+\.[^\s@<>\"']+", t.strip(",;'\""))
         ]
         if brackets:
             address = brackets[-1].strip()
