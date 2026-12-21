@@ -317,8 +317,10 @@ class EmailClient:
             return cc, [], left_off
         return to, cc, left_off
 
-    def reply_to_email(self, email, reply_plaintext, reply_html=None, subject=None, user_tag=None):
-        """Replies to an email."""
+    def reply_to_email(
+        self, email, reply_plaintext, reply_html=None, subject=None, user_tag=None, reply_all=True
+    ):
+        """Replies to an email: to its sender, and with reply_all to the others on it."""
         logger.info(f"Replying to email with ID {email.id}...")
         logger.debug(f"Reply content: {reply_plaintext}")
         if not self.creds:
@@ -329,6 +331,8 @@ class EmailClient:
 
             me = self.user.lower()
             to, cc, left_off = self._reply_recipients(email, me, user_tag)
+            if not reply_all:
+                cc, left_off = [], []
             if left_off:
                 # Tell the sender, so a missing person is noticed rather than
                 # only logged. A count, not the addresses: those are whatever the
@@ -535,11 +539,16 @@ class EmailClient:
         if emails is None:
             return []
         values = emails if isinstance(emails, list) else [emails]
-        return [
-            address.strip()
-            for _name, address in getaddresses([str(v) for v in values if v])
-            if "@" in address
-        ]
+        result = []
+        for _name, address in getaddresses([str(v) for v in values if v]):
+            address = address.strip()
+            if re.fullmatch(r"[^\s@<>]+@[^\s@<>]+", address):
+                result.append(address)
+            else:
+                # Malformed, e.g. a bare "John john@x.com" with no angle
+                # brackets: getaddresses returns it whole, so pick out the address.
+                result.extend(re.findall(r"[\w.+-]+@[\w.-]+\b", address))
+        return result
 
 
 # Example usage:

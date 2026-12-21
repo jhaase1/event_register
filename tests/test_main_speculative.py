@@ -75,7 +75,7 @@ class FakeEmailClient:
     def archive_email(self, email):
         self.archived_ids.append(email.id)
 
-    def reply_to_email(self, email, reply_plaintext, reply_html=None, subject=None, user_tag=None):
+    def reply_to_email(self, email, reply_plaintext, reply_html=None, subject=None, user_tag=None, reply_all=True):
         self.replies.append(SimpleNamespace(email=email, body=reply_plaintext, subject=subject, user_tag=user_tag))
 
     def send_notification(self, subject, body, user_tag=None):

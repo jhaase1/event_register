@@ -126,6 +126,8 @@ Send an email to the system's Gmail address (with optional plus-tag for user rou
 - **Remove event**: Include "stop", "cancel", or "remove" in the body along with the event details.
 - **Report**: Use "report" in the subject to receive a list of scheduled events.
 
+Only new emails are acted on. The bot answers the sender and copies everyone else on the email who is authorized for that user, so people often reply-all. A reply (a "Re:" subject, or any email answering another) never registers, cancels or reports. If it looks like a request, its sender is asked to send a new email. Otherwise, for example a "Thanks!", it is archived without an answer. Out-of-office and other automatic replies are always archived. Forwards count as new emails.
+
 Each email is handled on its own. If one fails unexpectedly (for example the site doesn't load), the sender gets a reply saying so, the webmaster is notified with a page snapshot, and the email is marked read so it doesn't block the others. A session that's already full gets a polite reply instead of a registration attempt.
 
 ### How sessions are found

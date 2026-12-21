@@ -4,12 +4,14 @@ from logging_config import get_logger
 logger = get_logger(__name__)
 logger.setLevel("DEBUG")
 
-# "Re:", "AW:", "SV:", "RE[2]:" and the like, possibly stacked. Forwards
-# ("Fwd:") are not replies: they carry a new request in the forwarded text.
+# "Re:", "AW:", "SV:", "RE[2]:" and the like, possibly stacked.
 REPLY_PREFIX_RE = re.compile(
     r"^\s*(?:(?:re|aw|sv|antw|vs|r|res|odp|ynt)\s*(?:\[\d+\])?\s*:\s*)+",
     re.IGNORECASE,
 )
+# Forwards carry a new request in the forwarded text, even when the mail
+# client kept the original's In-Reply-To header.
+FORWARD_PREFIX_RE = re.compile(r"^\s*(?:fw|fwd|wg|tr)\s*:", re.IGNORECASE)
 
 # Out-of-office replies whose headers didn't say so.
 AUTO_REPLY_SUBJECT_RE = re.compile(
@@ -27,40 +29,13 @@ GMAIL_QUOTE_RE = re.compile(
 OUTLOOK_QUOTE_RES = [
     re.compile(r"^-{2,}\s*Original Message\s*-{2,}", re.MULTILINE | re.IGNORECASE),
     re.compile(r"^_{8,}[ \t]*$", re.MULTILINE),
-    re.compile(r"^From:[^\n]*\n(?:[^\n]*\n)?Sent:", re.MULTILINE | re.IGNORECASE),
+    re.compile(r"^From:[^\n]*\n(?:[^\n]*\n)?(?:Sent|Date):", re.MULTILINE | re.IGNORECASE),
 ]
 
-# A clear request in a reply: a sentence that starts with a command, after
-# at most a greeting or thanks, "please", or "can you" / "I need to". The verb
-# must stand alone ("Drop-in", "Report looks right" and "stop by" are not
-# requests).
-REPLY_REQUEST_RE = re.compile(
-    r"""^\s*
-    (?:(?:hi|hello|hey|dear)\b(?:\s+[a-z]+)?[\s,!]+)?
-    (?:(?:thanks|thank\s+you|thx|sorry|great|ok|okay|yes|also|and|so|actually|oh|oops)\b[\s,!]*)*
-    (?:(?:please|pls|plz|kindly)\s+)?
-    (?:
-        (?:can|could|would|will)\s+you\s+(?:please\s+)?
-      | (?:i\s+|we\s+)?(?:need|want|have)\s+(?:you\s+)?to\s+
-      | (?:i|we)\s+would\s+like\s+(?:you\s+)?to\s+
-      | (?:i|we)['\u2019]?d\s+like\s+(?:you\s+)?to\s+
-    )?
-    (?:please\s+)?
-    (?P<verb>
-        cancel|remove|unregister|withdraw
-      | stop(?!\s+(?:by|in|at|over|for|to|on|off|and)\b)
-      | drop(?!\s+(?:by|in|off|over)\b)
-      | add|register|book|sign\s+\w+\s+up
-      | report(?!\s+(?:looks|is|was|seems|came|shows|showed|says|said|has|had|arrived)\b)
-      | send\s+(?:me\s+|us\s+)?(?:a\s+|the\s+|my\s+)?report
-    )
-    (?=\s|$|[,;:!?.])""",
-    re.IGNORECASE | re.VERBOSE,
+# Words that suggest a reply was meant as a request.
+REQUEST_WORD_RE = re.compile(
+    r"\b(?:cancel\w*|remove|unregister|register|report|add|book)\b", re.IGNORECASE
 )
-
-# Words that may be a request even when not phrased as one above. Not "add",
-# "stop" or "drop", which are everyday words in a chatty reply-all.
-COMMAND_WORD_RE = re.compile(r"\b(?:cancel\w*|remove|unregister|register|report)\b", re.IGNORECASE)
 
 
 def _strip_quoted_reply_text(body, outlook=False):
@@ -77,70 +52,30 @@ def _strip_quoted_reply_text(body, outlook=False):
     return "\n".join(lines).strip()
 
 
-def _reply_request(text):
-    """The action a reply's own text clearly asks for ("add", "remove", "report"), or None."""
-    for sentence in re.split(r"[.!?\n]+", text):
-        match = REPLY_REQUEST_RE.match(sentence)
-        if not match:
-            continue
-        verb = match.group("verb").lower()
-        if verb.endswith("report"):
-            return "report"
-        if verb.startswith(("cancel", "remove", "unregister", "withdraw", "drop", "stop")):
-            return "remove"
-        return "add"
-    return None
-
-
-_CLOCK_RE = re.compile(
-    r"(?P<h1>\d{1,2})(?::(?P<m1>\d{2}))?\s*(?P<p1>[ap])?\.?m?\.?\s*-\s*"
-    r"(?P<h2>\d{1,2})(?::(?P<m2>\d{2}))?\s*(?P<p2>[ap])",
-    re.IGNORECASE,
-)
-
-
-def _minutes(hour, minute, period):
-    return (int(hour) % 12 + (12 if period == "p" else 0)) * 60 + int(minute or 0)
-
-
-def _event_key(details):
-    """(month, day, start minute, end minute) for comparing events however
-    they're spelled, or None if they can't be read."""
-    if not details:
-        return None
-    date, time_range = details
-    day = re.search(r"([A-Za-z]{3})[A-Za-z]*\.?(?:\s*,\s*|\s+)(\d{1,2})", date)
-    clock = _CLOCK_RE.search(time_range)
-    if not day or not clock:
-        return None
-    p2 = clock.group("p2").lower()
-    end = _minutes(clock.group("h2"), clock.group("m2"), p2)
-    if clock.group("p1"):
-        start = _minutes(clock.group("h1"), clock.group("m1"), clock.group("p1").lower())
-    else:
-        # "1-2pm" is 1pm; "11-2pm" is 11am: the start shares the end's period
-        # unless that would put it after the end.
-        start = _minutes(clock.group("h1"), clock.group("m1"), p2)
-        if start > end:
-            start = _minutes(clock.group("h1"), clock.group("m1"), "a" if p2 == "p" else "p")
-    return day.group(1).lower(), int(day.group(2)), start, end
-
-
 def is_reply(email):
-    return bool(REPLY_PREFIX_RE.match(email.subject or "") or getattr(email, "in_reply_to", None))
+    subject = email.subject or ""
+    if FORWARD_PREFIX_RE.match(subject):
+        return False
+    return bool(REPLY_PREFIX_RE.match(subject) or getattr(email, "in_reply_to", None))
 
 
 def extract_user_intent(email, assumed_action="add"):
     """
     Extracts the user's intent from an email.
 
+    Only a new email is acted on. A reply never is: now that everyone on a
+    request is copied on the answer, replies are mostly reply-all chatter, and
+    no reading of them is safe enough to book or cancel on.
+
     Args:
         email: The email to extract the user's intent from.
 
     Returns:
         (action, event_details). action is "add", "remove", "report",
-        "ignore" (an auto-reply, or a reply that asks for nothing: archive it
-        without answering), or None when the email couldn't be understood.
+        "redirect" (a reply that may be a request: tell its sender to send a
+        new email), "ignore" (an auto-reply or a reply that asks for nothing:
+        archive it without answering), or None when the email couldn't be
+        understood.
     """
     logger.info("Extracting user intent from email.")
     logger.debug(f"Email subject: {email.subject}")
@@ -155,7 +90,13 @@ def extract_user_intent(email, assumed_action="add"):
         return "ignore", None
 
     if is_reply(email):
-        return _reply_intent(subject, _strip_quoted_reply_text(email.body, outlook=True))
+        new_text = _strip_quoted_reply_text(email.body, outlook=True)
+        logger.debug(f"Reply text: {new_text}")
+        if REQUEST_WORD_RE.search(new_text) or extract_event_details(new_text):
+            logger.info("Reply may be a request; asking for a new email.")
+            return "redirect", None
+        logger.info("Reply without a request ignored.")
+        return "ignore", None
 
     corpus = subject + "\n" + _strip_quoted_reply_text(email.body)
     logger.debug(f"Corpus: {corpus}")
@@ -175,43 +116,6 @@ def extract_user_intent(email, assumed_action="add"):
         return "remove", event_details
     logger.info(f"Detected action: {assumed_action}")
     return assumed_action, event_details
-
-
-def _reply_intent(subject, new_text):
-    """Intent of a reply, often a reply-all from someone copied on the bot's
-    answer. Only the reply's own new text counts: the subject is the bot's
-    ("...Cancellation: ...") and quoted history repeats the original request.
-
-    A clear request is acted on. Anything that might be a request but isn't
-    clearly one gets None, so the sender is asked rather than ignored. A reply
-    that asks for nothing ("Thanks!") is ignored, so reply-alls don't loop.
-    """
-    logger.debug(f"Reply text: {new_text}")
-    request = _reply_request(new_text)
-    if request == "report":
-        logger.info("Detected action: report")
-        return "report", None
-
-    thread_event = extract_event_details(REPLY_PREFIX_RE.sub("", subject))
-    new_event = extract_event_details(new_text)
-
-    if request:
-        event = new_event or thread_event
-        if event:
-            logger.info(f"Detected action in reply: {request}")
-            return request, event
-        logger.info("Reply asks for something but names no event.")
-        return None, None
-
-    other_event = new_event and (
-        _event_key(new_event) is None or _event_key(new_event) != _event_key(thread_event)
-    )
-    if COMMAND_WORD_RE.search(new_text) or other_event:
-        logger.info("Reply may be a request but isn't clearly one.")
-        return None, None
-
-    logger.info("Reply without a request ignored.")
-    return "ignore", None
 
 
 def extract_event_details(text):

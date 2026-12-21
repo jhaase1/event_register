@@ -1355,9 +1355,21 @@ def check_for_new_event(headless=True, pending_open=None):
                     )
 
                 elif action == "ignore":
-                    # e.g. a "Thanks!" reply-all: answering it would only start
-                    # another round of replies, so just archive it below.
-                    logger.info("Reply with no command; archiving without answering.")
+                    # e.g. a "Thanks!" reply-all or an out-of-office: answering
+                    # it would only start another round, so just archive it below.
+                    logger.info("Reply with no request; archiving without answering.")
+
+                elif action == "redirect":
+                    # Replies are never acted on. Answer only their sender, so
+                    # the people copied on the thread don't get another email.
+                    logger.info("Reply may be a request; asking the sender for a new email.")
+                    email_client.reply_to_email(
+                        email,
+                        "I only act on new emails, not replies. To change a registration, "
+                        "send me a new email with the date and time.",
+                        user_tag=user_tag,
+                        reply_all=False,
+                    )
 
                 elif action is None:
                     logger.info("Could not determine the action from the email.")

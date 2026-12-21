@@ -237,3 +237,26 @@ def test_auto_reply_headers_are_detected():
     assert is_auto({"Precedence": "bulk"})
     assert not is_auto({"Auto-Submitted": "no"})
     assert not is_auto({})
+
+
+def test_reply_all_off_answers_only_the_sender(monkeypatch):
+    service = _FakeGmail()
+    monkeypatch.setattr(email_client, "build", lambda *_a, **_k: service)
+    client = email_client.EmailClient.__new__(email_client.EmailClient)
+    client.creds = object()
+    client.user = SCHEDULER
+    client.reply_to_email(
+        _original(From=["john@example.com"], To=[SCHEDULER, "robin@example.com"], Cc=["x@evil.com"]),
+        "hello", user_tag="default", reply_all=False,
+    )
+    sent = email_lib.message_from_bytes(
+        base64.urlsafe_b64decode(service.sent["raw"]), policy=policy.default
+    )
+
+    assert sent["To"] == "john@example.com"
+    assert sent["Cc"] is None
+    assert "didn't copy" not in _text(sent)
+
+
+def test_from_header_without_angle_brackets_still_parses():
+    assert email_client.EmailClient.extract_email_address("John john@x.com") == ["john@x.com"]

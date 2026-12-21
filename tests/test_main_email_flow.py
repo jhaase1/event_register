@@ -41,6 +41,7 @@ class FakeEmailClient:
 
         self.replied_ids = []
         self.reply_bodies = []
+        self.reply_all_flags = []
         self.marked_read_ids = []
         self.archived_ids = []
         self.deleted_ids = []
@@ -64,9 +65,10 @@ class FakeEmailClient:
     def delete_email(self, email):
         self.deleted_ids.append(email.id)
 
-    def reply_to_email(self, email, reply_plaintext, reply_html=None, subject=None, user_tag=None):
+    def reply_to_email(self, email, reply_plaintext, reply_html=None, subject=None, user_tag=None, reply_all=True):
         self.replied_ids.append(email.id)
         self.reply_bodies.append(reply_plaintext)
+        self.reply_all_flags.append(reply_all)
 
     def send_notification(self, subject, body, user_tag=None):
         self.notifications.append((subject, body))
@@ -308,3 +310,23 @@ def test_reply_without_command_is_archived_without_answer_or_alert(monkeypatch):
     assert fake_client.notifications == []
     assert fake_client.marked_read_ids == ["thanks-1"]
     assert fake_client.archived_ids == ["thanks-1"]
+
+
+def test_reply_that_may_be_a_request_answers_only_its_sender(monkeypatch):
+    emails = [_make_email("redirect-1", subject="Re: Event Registration Confirmation: Mon, Jan 4th 9:30a - 11a")]
+    fake_client = FakeEmailClient(emails=emails, sender_authorized=True)
+
+    monkeypatch.setattr(main, "EmailClient", lambda: fake_client)
+    monkeypatch.setattr(main, "Events", FakeEvents)
+    monkeypatch.setattr(main, "extract_user_tag", lambda *_args, **_kwargs: "default")
+    monkeypatch.setattr(main, "validate_user_tag", lambda user_tag: user_tag)
+    monkeypatch.setattr(main, "is_sender_allowed", lambda *_args, **_kwargs: True)
+    monkeypatch.setattr(main, "extract_user_intent", lambda _email: ("redirect", None))
+
+    main.check_for_new_event(headless=True)
+
+    assert fake_client.replied_ids == ["redirect-1"]
+    assert "send me a new email" in fake_client.reply_bodies[0]
+    assert fake_client.reply_all_flags == [False]
+    assert fake_client.notifications == []
+    assert fake_client.archived_ids == ["redirect-1"]
