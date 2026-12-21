@@ -5,6 +5,7 @@ from types import SimpleNamespace
 import email_client
 
 SCHEDULER = "scheduler@example.com"
+ALLOWED = {"robin@example.com", "sam@example.com"}
 
 
 class _FakeGmail:
@@ -25,12 +26,16 @@ class _FakeGmail:
         return {"id": "sent"}
 
 
-def _reply(monkeypatch, original, user_tag=None):
+def _reply(monkeypatch, original, user_tag="default", scheduler=SCHEDULER, allowed=ALLOWED):
     service = _FakeGmail()
     monkeypatch.setattr(email_client, "build", lambda *_a, **_k: service)
+    monkeypatch.setattr(
+        email_client, "is_sender_allowed",
+        lambda address, tag: tag == user_tag and address.lower() in allowed,
+    )
     client = email_client.EmailClient.__new__(email_client.EmailClient)
     client.creds = object()
-    client.user = SCHEDULER
+    client.user = scheduler
     client.reply_to_email(original, "hello", user_tag=user_tag)
     raw = base64.urlsafe_b64decode(service.sent["raw"])
     return email_lib.message_from_bytes(raw)
@@ -93,3 +98,49 @@ def test_stored_request_without_to_or_cc_still_replies_to_sender(monkeypatch):
 
     assert sent["To"] == "john@example.com"
     assert sent["Cc"] is None
+
+
+def test_reply_does_not_copy_recipients_unauthorized_for_the_user(monkeypatch):
+    # Only the sender is checked before acting, so a spoofed sender could
+    # otherwise Cc an outsider and get the user's schedule back.
+    sent = _reply(monkeypatch, _original(
+        From=["john@example.com"],
+        To=[SCHEDULER, "robin@example.com"],
+        Cc=["attacker@evil.com"],
+    ))
+
+    assert sent["To"] == "john@example.com"
+    assert sent["Cc"] == "robin@example.com"
+
+
+def test_reply_without_user_tag_copies_nobody(monkeypatch):
+    sent = _reply(monkeypatch, _original(
+        From=["john@example.com"], To=["robin@example.com"],
+    ), user_tag=None)
+
+    assert sent["To"] == "john@example.com"
+    assert sent["Cc"] is None
+
+
+def test_gmail_spellings_of_the_scheduler_are_never_copied(monkeypatch):
+    scheduler = "robin.pickleball.scheduler@gmail.com"
+    aliases = [
+        "robinpickleballscheduler+alice@gmail.com",
+        "Robin.Pickleball.Scheduler+bob@googlemail.com",
+        "r.o.b.i.n.pickleball.scheduler@gmail.com",
+    ]
+
+    sent = _reply(monkeypatch, _original(
+        From=["john@example.com"], To=aliases, Cc=["robin@example.com"],
+    ), scheduler=scheduler, allowed=ALLOWED | {a.lower() for a in aliases})
+
+    assert sent["To"] == "john@example.com"
+    assert sent["Cc"] == "robin@example.com"
+
+
+def test_dots_only_ignored_for_gmail(monkeypatch):
+    sent = _reply(monkeypatch, _original(
+        From=["john@example.com"], To=["sch.eduler@example.com", "robin@example.com"],
+    ), allowed=ALLOWED | {"sch.eduler@example.com"})
+
+    assert sent["Cc"] == "sch.eduler@example.com, robin@example.com"

@@ -17,6 +17,7 @@ from googleapiclient.errors import HttpError
 from google.auth.exceptions import RefreshError
 
 from logging_config import get_logger
+from user_config import is_sender_allowed
 
 EMAIL_CAPTURE_PATTERN = re.compile(r"^(.*?)?(?:<(.+@.+)>)?$")
 
@@ -248,33 +249,45 @@ class EmailClient:
             logger.info(f"An error occurred: {error}")
 
     @staticmethod
-    def _reply_recipients(email, me):
-        """Reply-all recipients as (to, cc): the sender, then everyone else on the email.
+    def _mailbox(address):
+        """The mailbox an address delivers to: lowercased, plus tag dropped, and
+        for Gmail with dots removed and googlemail.com folded into gmail.com."""
+        local, _, domain = address.strip().lower().partition('@')
+        local = local.split('+')[0]
+        if domain in ("gmail.com", "googlemail.com"):
+            local, domain = local.replace('.', ''), "gmail.com"
+        return f"{local}@{domain}"
 
-        Every address of the scheduler itself, plus-tagged or not, is dropped so
-        one user's tag is never shown to the other people on a reply.
+    @classmethod
+    def _reply_recipients(cls, email, me, user_tag):
+        """Reply-all recipients as (to, cc): the sender, then the others on the email.
+
+        Every address of the scheduler itself is dropped, in any spelling that
+        reaches its mailbox, so one user's tag is never shown to the other people
+        on a reply. Only the sender is checked before an email is acted on, so
+        anyone else is copied only if they're authorized for this user too:
+        otherwise a spoofed sender could Cc an outsider and get the user's
+        schedule back.
         """
-        base_local, _, base_domain = me.lower().partition('@')
-        base_local = base_local.split('+')[0]
-
-        def is_self(address):
-            local, _, domain = address.lower().partition('@')
-            return local.split('+')[0] == base_local and domain == base_domain
-
+        own_mailbox = cls._mailbox(me)
         seen = set()
 
-        def keep(addresses):
+        def keep(addresses, check_allowed):
             kept = []
             for address in addresses or []:
-                key = address.lower()
-                if key in seen or is_self(address):
+                mailbox = cls._mailbox(address)
+                if mailbox == own_mailbox or address.lower() in seen:
                     continue
-                seen.add(key)
+                if check_allowed and not (user_tag and is_sender_allowed(address, user_tag)):
+                    logger.info(f"Not copying {address} on the reply: not authorized for '{user_tag}'.")
+                    continue
+                seen.add(address.lower())
                 kept.append(address)
             return kept
 
-        to = keep(email.From)
-        cc = keep(list(getattr(email, "To", None) or []) + list(getattr(email, "Cc", None) or []))
+        to = keep(email.From, check_allowed=False)
+        others = list(getattr(email, "To", None) or []) + list(getattr(email, "Cc", None) or [])
+        cc = keep(others, check_allowed=True)
         if not to:
             return cc, []
         return to, cc
@@ -307,7 +320,7 @@ class EmailClient:
 
             logger.debug(f"Replying to email as: {from_address}")
 
-            to, cc = self._reply_recipients(email, me)
+            to, cc = self._reply_recipients(email, me, user_tag)
             message['To'] = ", ".join(to)
             if cc:
                 message['Cc'] = ", ".join(cc)
