@@ -11,6 +11,8 @@ REPLY_PREFIX_RE = re.compile(
     r"^\s*(?:(?:re|aw|sv|antw|odp|ynt)\s*(?:\[\d+\])?\s*:\s*)+",
     re.IGNORECASE,
 )
+# The bot's own subjects ("Event Registration Confirmation: ...", ...).
+BOT_SUBJECT_RE = re.compile(r"^\s*Event Registration\b", re.IGNORECASE)
 # Forwards carry a new request in the forwarded text, even when the mail
 # client kept the original's In-Reply-To header.
 FORWARD_PREFIX_RE = re.compile(r"^\s*(?:fw|fwd|wg|tr)\s*:", re.IGNORECASE)
@@ -94,10 +96,17 @@ def _strip_quoted_reply_text(body, outlook=False, forward=False):
 
 
 def is_reply(email):
+    """A reply answers another email (In-Reply-To or References). A reply
+    prefix alone only counts on one of the bot's own subjects: a new email
+    titled "Re: Jan 6 1-2pm" may mean "regarding"."""
     subject = email.subject or ""
     if FORWARD_PREFIX_RE.match(subject):
         return False
-    return bool(REPLY_PREFIX_RE.match(subject) or getattr(email, "in_reply_to", None))
+    if getattr(email, "in_reply_to", None):
+        return True
+    return bool(REPLY_PREFIX_RE.match(subject)) and BOT_SUBJECT_RE.match(
+        REPLY_PREFIX_RE.sub("", subject)
+    ) is not None
 
 
 def extract_user_intent(email, assumed_action="add"):

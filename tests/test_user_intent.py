@@ -269,3 +269,19 @@ def test_html_forward_reads_event_from_quoted_lines():
     )
 
     assert extract_user_intent(_email("Fwd: open gym", body)) == ("add", ("Jan 6", "1-2pm"))
+
+
+def test_re_meaning_regarding_on_a_new_email_is_acted_on():
+    email = _email("RE: Jan 6 1-2pm", "register please")
+
+    assert extract_user_intent(email) == ("add", ("Jan 6", "1-2pm"))
+
+
+def test_indented_text_in_a_new_html_email_is_not_quoted_history():
+    from email_client import html_to_text
+
+    body = html_to_text(
+        'Please register<br><blockquote style="margin:0 0 0 40px;border:none">Jan 6 1-2pm</blockquote>'
+    )
+
+    assert extract_user_intent(_email("Register", body)) == ("add", ("Jan 6", "1-2pm"))

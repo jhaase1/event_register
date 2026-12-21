@@ -346,3 +346,37 @@ def test_from_without_exactly_one_address_is_archived_quietly(monkeypatch):
     assert fake_client.notifications == []
     assert fake_client.marked_read_ids == ["no-from-1"]
     assert fake_client.archived_ids == ["no-from-1"]
+
+
+def _route(monkeypatch, email):
+    fake_client = FakeEmailClient(emails=[email], sender_authorized=True)
+    seen_tags = []
+    monkeypatch.setattr(main, "EmailClient", lambda: fake_client)
+    monkeypatch.setattr(main, "Events", FakeEvents)
+    monkeypatch.setattr(main, "is_sender_allowed", lambda *_args, **_kwargs: True)
+    monkeypatch.setattr(
+        main, "validate_user_tag", lambda tag: seen_tags.append(tag) or tag
+    )
+    monkeypatch.setattr(main, "extract_user_intent", lambda _email: ("ignore", None))
+    main.check_for_new_event(headless=True)
+    return fake_client, seen_tags
+
+
+def test_empty_to_falls_back_to_delivered_to(monkeypatch):
+    email = _make_email("bcc-1")
+    email.To = []
+    email.delivered_to = ["robin.pickleball.scheduler+john@gmail.com"]
+
+    _client, seen_tags = _route(monkeypatch, email)
+
+    assert seen_tags == ["john"]
+
+
+def test_no_system_recipient_anywhere_is_archived_not_routed_to_default(monkeypatch):
+    email = _make_email("bcc-2")
+    email.To = []
+
+    client, seen_tags = _route(monkeypatch, email)
+
+    assert seen_tags == []
+    assert client.archived_ids == ["bcc-2"]

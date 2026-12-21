@@ -1119,12 +1119,21 @@ def check_for_new_event(headless=True, pending_open=None):
 
                     continue
 
-                # Extract user tag from the To address (filter by system email to avoid mismatches)
-                try:
-                    user_tag = extract_user_tag(email.To, system_email=email_client.user)
-                except ValueError as e:
-                    # Missing system_email or other extraction error - treat as security event
-                    logger.error(f"Failed to extract user tag: {e}")
+                # Extract the user tag from the To address (filtered by the system
+                # email to avoid mismatches), else from Gmail's own Delivered-To
+                # (a Bcc, or a To entry too ambiguous to parse). An empty list
+                # would mean "default", so neither is used empty.
+                user_tag = None
+                for recipients in (email.To, getattr(email, "delivered_to", None)):
+                    if not recipients:
+                        continue
+                    try:
+                        user_tag = extract_user_tag(recipients, system_email=email_client.user)
+                        break
+                    except ValueError as e:
+                        # Missing system_email or other extraction error - treat as security event
+                        logger.error(f"Failed to extract user tag: {e}")
+                if user_tag is None:
                     email_client.mark_email_as_read(email)
                     email_client.archive_email(email)
                     continue
@@ -1377,7 +1386,7 @@ def check_for_new_event(headless=True, pending_open=None):
                     email_client.reply_to_email(
                         email,
                         "I only act on new emails, not replies. To change a registration, "
-                        "send me a new email with the date and time.",
+                        "send me a new email (not a reply) with the date and time.",
                         user_tag=user_tag,
                         reply_all=False,
                     )

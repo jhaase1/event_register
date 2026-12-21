@@ -430,3 +430,34 @@ def test_html_table_cells_stay_apart():
     text = email_client.html_to_text("<table><tr><td>Jan 4</td><td>10am-11am</td></tr></table>")
 
     assert extract_event_details(text) == ("Jan 4", "10am-11am")
+
+
+def test_stray_at_sign_in_display_name_is_not_a_second_address():
+    extract = email_client.EmailClient.extract_email_address
+
+    assert extract("John @ Acme <john@x.com>") == ["john@x.com"]
+    assert extract("Sched @handle <bot+john@gmail.com>") == ["bot+john@gmail.com"]
+
+
+def test_attachments_and_attached_emails_are_not_the_body():
+    from email.mime.multipart import MIMEMultipart
+    from email.mime.text import MIMEText
+    from email.mime.message import MIMEMessage
+
+    message = MIMEMultipart("mixed")
+    message.attach(MIMEText("<p>Jan 6 1-2pm please</p>", "html"))
+    notes = MIMEText("cancel Jan 9 1-2pm", "plain")
+    notes.add_header("Content-Disposition", "attachment", filename="notes.txt")
+    message.attach(notes)
+    message.attach(MIMEMessage(MIMEText("cancel Jan 10 1-2pm", "plain")))
+
+    assert email_client.EmailClient.text_body(message) == "Jan 6 1-2pm please"
+
+
+def test_marked_blockquotes_are_quoted_history():
+    to_text = email_client.html_to_text
+
+    assert to_text('<p>ok</p><blockquote type="cite">old</blockquote>') == "ok\n\n> old"
+    assert to_text(
+        '<p>ok</p><blockquote style="border-left: 1px solid #ccc">old</blockquote>'
+    ) == "ok\n\n> old"

@@ -56,8 +56,20 @@ class _HTMLText(HTMLParser):
             self.chunks.append(" ")
         if tag in self.VOID:
             return
-        classes = (dict(attrs).get("class") or "").lower()
-        quoting = tag == "blockquote" or "gmail_quote" in classes
+        attributes = dict(attrs)
+        classes = (attributes.get("class") or "").lower()
+        style = (attributes.get("style") or "").replace(" ", "").lower()
+        # A blockquote is quoted history when marked as one (Gmail's class,
+        # Apple's and Thunderbird's type=cite) or drawn with a left border;
+        # Gmail's "Indent more" is a plain blockquote with border:none.
+        quoting = "gmail_quote" in classes or (
+            tag == "blockquote"
+            and (
+                "quote" in classes
+                or (attributes.get("type") or "").lower() == "cite"
+                or "border-left:" in style
+            )
+        )
         if quoting:
             self.chunks.append("\n" + self.QUOTE_START + "\n")
         self.stack.append((tag, tag in self.SKIP, quoting))
@@ -266,7 +278,12 @@ class EmailClient:
                     id=id,
                     thread_id=thread_id,
                     message_id=message_id,
-                    in_reply_to=email_message.get("In-Reply-To"),
+                    in_reply_to=email_message.get("In-Reply-To") or email_message.get("References"),
+                    # Gmail adds its own Delivered-To on top: the address that
+                    # actually received this, plus tag included.
+                    delivered_to=self.extract_email_address(
+                        (email_message.get_all("Delivered-To") or [])[:1]
+                    ),
                     auto_reply=self.is_auto_reply(email_message),
                 )
                 msgs.append(msg_namespace)
@@ -664,18 +681,21 @@ class EmailClient:
             previous, entry = entry, re.sub(r"\([^()]*\)", " ", entry)
         brackets = re.findall(r"<([^<>]*)>", entry)
         outside = re.sub(r'"[^"]*"', " ", re.sub(r"<[^<>]*>", " ", entry))
-        outside_tokens = [t for t in outside.split() if "@" in t]
+        outside_tokens = [
+            t.strip(",;") for t in outside.split()
+            if re.fullmatch(r"[^\s@<>\"]+@[^\s@<>\"]+\.[^\s@<>\"]+", t.strip(",;"))
+        ]
         if brackets:
             address = brackets[-1].strip()
             if len(brackets) > 1 or not re.fullmatch(r"[^\s@<>\"]+@[^\s@<>\"]+", address):
                 return None
             # Any other address outside the brackets makes it ambiguous.
-            if any(t.strip(",;").lower() != address.lower() for t in outside_tokens):
+            if any(t.lower() != address.lower() for t in outside_tokens):
                 return None
             return address
         if len(outside_tokens) != 1:
             return None
-        address = outside_tokens[0].strip(",;")
+        address = outside_tokens[0]
         return address if re.fullmatch(r"[^\s@<>\"]+@[^\s@<>\"]+", address) else None
 
     @staticmethod
@@ -708,10 +728,25 @@ class EmailClient:
         return result
 
     @staticmethod
+    def _body_parts(message):
+        """The message's own body parts: not attachments, and nothing inside
+        an attached email (an Outlook forward-as-attachment, say)."""
+        if message.get_content_maintype() == "multipart":
+            parts = []
+            for part in message.get_payload() or []:
+                parts += EmailClient._body_parts(part)
+            return parts
+        if message.get_content_type() == "message/rfc822":
+            return []
+        if (message.get_content_disposition() or "").lower() == "attachment":
+            return []
+        return [message]
+
+    @staticmethod
     def text_body(message):
         """The message's text: its text/plain part, or else its text/html part
         as text, with quoted history in blockquotes left out."""
-        parts = list(message.walk()) if message.is_multipart() else [message]
+        parts = EmailClient._body_parts(message)
         for wanted in ("text/plain", "text/html"):
             for part in parts:
                 if part.get_content_type() != wanted:
