@@ -7,6 +7,7 @@ import json
 import sys
 from types import SimpleNamespace
 from email.message import EmailMessage
+from email.utils import getaddresses
 import email
 import html
 
@@ -251,13 +252,23 @@ class EmailClient:
 
     @staticmethod
     def _mailbox(address):
-        """The mailbox an address delivers to: lowercased, plus tag dropped, and
-        for Gmail with dots removed and googlemail.com folded into gmail.com."""
+        """The mailbox an address delivers to, as far as can be known: lowercased,
+        and for Gmail with dots and any plus tag removed and googlemail.com folded
+        into gmail.com. Other domains keep their plus tag, since there it may name
+        a separate mailbox or alias."""
         local, _, domain = address.strip().lower().partition('@')
-        local = local.split('+')[0]
         if domain in ("gmail.com", "googlemail.com"):
-            local, domain = local.replace('.', ''), "gmail.com"
+            local, domain = local.split('+')[0].replace('.', ''), "gmail.com"
         return f"{local}@{domain}"
+
+    @classmethod
+    def _is_own_address(cls, address, me):
+        """True for any address that may reach the scheduler, plus-tagged or not.
+        Errs toward True: leaving one out of a reply is always safe."""
+        def untagged(a):
+            local, _, domain = a.strip().lower().partition('@')
+            return cls._mailbox(f"{local.split('+')[0]}@{domain}")
+        return untagged(address) == untagged(me)
 
     @classmethod
     def _reply_recipients(cls, email, me, user_tag):
@@ -271,7 +282,6 @@ class EmailClient:
         otherwise a spoofed sender could Cc an outsider and get the user's
         schedule back.
         """
-        own_mailbox = cls._mailbox(me)
         seen = set()
         left_off = []
 
@@ -279,7 +289,7 @@ class EmailClient:
             kept = []
             for address in addresses or []:
                 mailbox = cls._mailbox(address)
-                if mailbox == own_mailbox or mailbox in seen:
+                if cls._is_own_address(address, me) or mailbox in seen:
                     continue
                 seen.add(mailbox)
                 if check_allowed and not (
@@ -312,9 +322,12 @@ class EmailClient:
             to, cc, left_off = self._reply_recipients(email, me, user_tag)
             if left_off:
                 # Tell the sender, so a missing person is noticed rather than
-                # only logged. They put these addresses on the email themselves.
+                # only logged. A count, not the addresses: those are whatever the
+                # sender wrote, and a spoofed sender could plant text in this email.
+                count = len(left_off)
+                who = "1 person" if count == 1 else f"{count} people"
                 note = (
-                    f"I didn't copy {', '.join(left_off)} on this reply because "
+                    f"I didn't copy {who} from your email on this reply because "
                     "they aren't authorized for this account."
                 )
                 reply_plaintext = f"{reply_plaintext}\n\n{note}"
@@ -487,24 +500,26 @@ class EmailClient:
 
     @staticmethod
     def extract_email_address(emails):
-        """Extracts the email address from the sender's email.
-        
+        """Extracts the email addresses from address headers.
+
+        Only the address part of each entry is kept: text in a display name,
+        even one that looks like an address, is never taken as a recipient.
+
         Args:
-            emails: A string or list of email addresses/headers
-            
+            emails: A header string, or a list of header strings or addresses
+
         Returns:
             list: List of extracted email addresses
         """
         if emails is None:
             return []
-        if isinstance(emails, list):
-            # Flatten list of addresses
-            result = []
-            for email_str in emails:
-                result.extend(re.findall(r'[\w\.\+-]+@[\w\.-]+\b', email_str or ''))
-            return result
-        return re.findall(r'[\w\.\+-]+@[\w\.-]+\b', emails)
-        
+        values = emails if isinstance(emails, list) else [emails]
+        return [
+            address.strip()
+            for _name, address in getaddresses([str(v) for v in values if v])
+            if "@" in address
+        ]
+
 
 # Example usage:
 # receiver = GmailEventReceiver()

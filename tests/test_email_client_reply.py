@@ -117,7 +117,8 @@ def test_reply_does_not_copy_recipients_unauthorized_for_the_user(monkeypatch):
 
     assert sent["To"] == "john@example.com"
     assert sent["Cc"] == "robin@example.com"
-    assert "I didn't copy attacker@evil.com" in _text(sent)
+    assert "I didn't copy 1 person" in _text(sent)
+    assert "attacker@evil.com" not in _text(sent)
 
 
 def test_reply_without_user_tag_copies_nobody(monkeypatch):
@@ -190,4 +191,30 @@ def test_left_off_note_is_added_to_html_too(monkeypatch):
 
     assert sent["Cc"] is None
     html_body = sent.get_body(("html",)).get_content()
-    assert "I didn&#x27;t copy &lt;x&gt;@evil.com" in html_body
+    assert "I didn&#x27;t copy 1 person" in html_body
+    assert "evil.com" not in html_body
+
+
+def test_plus_tag_is_a_separate_mailbox_outside_gmail(monkeypatch):
+    sent = _reply(monkeypatch, _original(
+        From=["john@example.com"], To=[SCHEDULER, "ops+external@corp.com", "ops@corp.com"],
+    ), allowed={"ops@corp.com"})
+
+    assert sent["Cc"] == "ops@corp.com"
+    assert "I didn't copy 1 person" in _text(sent)
+
+
+def test_plus_tagged_scheduler_is_never_copied_on_any_domain(monkeypatch):
+    sent = _reply(monkeypatch, _original(
+        From=["john@example.com"], To=["Scheduler+alice@example.com", "robin@example.com"],
+    ), allowed=ALLOWED | {"scheduler+alice@example.com"})
+
+    assert sent["Cc"] == "robin@example.com"
+
+
+def test_display_name_that_looks_like_an_address_is_not_a_recipient():
+    parsed = email_client.EmailClient.extract_email_address(
+        '"robin@example.com" <robin.personal@other.com>, Bob <bob@x.com>'
+    )
+
+    assert parsed == ["robin.personal@other.com", "bob@x.com"]

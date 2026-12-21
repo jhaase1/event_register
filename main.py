@@ -1354,6 +1354,11 @@ def check_for_new_event(headless=True, pending_open=None):
                         user_tag=user_tag,
                     )
 
+                elif action == "ignore":
+                    # e.g. a "Thanks!" reply-all: answering it would only start
+                    # another round of replies, so just archive it below.
+                    logger.info("Reply with no command; archiving without answering.")
+
                 elif action is None:
                     logger.info("Could not determine the action from the email.")
                     email_client.reply_to_email(

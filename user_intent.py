@@ -4,6 +4,9 @@ from logging_config import get_logger
 logger = get_logger(__name__)
 logger.setLevel("DEBUG")
 
+# Whole words only: "add" must not match "paddle" or "address".
+REPLY_COMMAND_RE = re.compile(r"\b(?:report|stop|cancel|remove|add|register)\b", re.IGNORECASE)
+
 
 def _strip_quoted_reply_text(body):
     """Return only the newest user-authored body content from reply threads."""
@@ -24,7 +27,9 @@ def extract_user_intent(email, assumed_action="add"):
         email: The email to extract the user's intent from.
 
     Returns:
-        A tuple containing the action and the event URL.
+        (action, event_details). action is "add", "remove", "report",
+        "ignore" (a reply with no command, to be archived without an answer),
+        or None when the email couldn't be understood.
     """
     logger.info("Extracting user intent from email.")
     logger.debug(f"Email subject: {email.subject}")
@@ -39,14 +44,17 @@ def extract_user_intent(email, assumed_action="add"):
 
     logger.debug(f"Corpus: {corpus}")
 
-    # Guard against accidental event extraction from quoted history in reply threads.
-    if subject_lower.startswith("re:"):
-        command_terms = ("report", "stop", "cancel", "remove", "add", "register")
-        if not any(term in corpus.lower() for term in command_terms):
-            logger.info("Reply email without explicit command ignored.")
-            return None, None
+    # A reply (often a reply-all from someone copied on the bot's answer, like
+    # "Thanks!") is only a command when its own new text asks for one. The
+    # subject doesn't count: the bot's subjects contain words like
+    # "Cancellation", and quoted history repeats the original request.
+    is_reply = subject_lower.startswith("re:")
+    command_text = body_clean if is_reply else corpus
+    if is_reply and not REPLY_COMMAND_RE.search(command_text):
+        logger.info("Reply email without explicit command ignored.")
+        return "ignore", None
 
-    if "report" in corpus.lower():
+    if "report" in command_text.lower():
         logger.info("Detected action: report")
         return "report", None
 
@@ -60,7 +68,8 @@ def extract_user_intent(email, assumed_action="add"):
         logger.info("No event details found in the email.")
         return None, None
     
-    if "stop" in corpus.lower() or "cancel" in corpus.lower() or "remove" in corpus.lower():
+    command_lower = command_text.lower()
+    if "stop" in command_lower or "cancel" in command_lower or "remove" in command_lower:
         action = "remove"
         logger.info("Detected action: remove")
     else:

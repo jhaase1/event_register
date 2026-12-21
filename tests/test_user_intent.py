@@ -17,8 +17,29 @@ def test_reply_without_explicit_command_is_ignored():
 
     action, details = extract_user_intent(email)
 
-    assert action is None
+    assert action == "ignore"
     assert details is None
+
+
+def test_reply_all_thanks_on_cancellation_is_ignored():
+    # The bot's own subject says "Cancellation"; only the reply's text counts.
+    email = _email(
+        "Re: Event Registration Cancellation: Mon, Jan 4th 9:30a - 11a",
+        "Thanks! See you on the paddle court.\n\n"
+        "On Sun, Dec 20, 2026 at 5:26 PM Scheduler <s@x.com> wrote:\n"
+        "> I am not going to register for the event.",
+    )
+
+    assert extract_user_intent(email) == ("ignore", None)
+
+
+def test_reply_asking_to_cancel_uses_the_event_in_the_subject():
+    email = _email(
+        "Re: Event Registration Confirmation: Mon, Jan 4th 9:30a - 11a",
+        "Please cancel this one.",
+    )
+
+    assert extract_user_intent(email) == ("remove", ("Mon, Jan 4th", "9:30a - 11a"))
 
 
 def test_reply_with_report_command_still_reports():

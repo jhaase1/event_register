@@ -289,3 +289,22 @@ def test_browsers_and_database_are_closed_even_when_processing_blows_up(monkeypa
 
     assert events.closed
     assert _ClosingWebsite.instances and all(w.closed for w in _ClosingWebsite.instances)
+
+
+def test_reply_without_command_is_archived_without_answer_or_alert(monkeypatch):
+    emails = [_make_email("thanks-1", subject="Re: Event Registration Confirmation: Mon, Jan 4th 9:30a - 11a")]
+    fake_client = FakeEmailClient(emails=emails, sender_authorized=True)
+
+    monkeypatch.setattr(main, "EmailClient", lambda: fake_client)
+    monkeypatch.setattr(main, "Events", FakeEvents)
+    monkeypatch.setattr(main, "extract_user_tag", lambda *_args, **_kwargs: "default")
+    monkeypatch.setattr(main, "validate_user_tag", lambda user_tag: user_tag)
+    monkeypatch.setattr(main, "is_sender_allowed", lambda *_args, **_kwargs: True)
+    monkeypatch.setattr(main, "extract_user_intent", lambda _email: ("ignore", None))
+
+    main.check_for_new_event(headless=True)
+
+    assert fake_client.replied_ids == []
+    assert fake_client.notifications == []
+    assert fake_client.marked_read_ids == ["thanks-1"]
+    assert fake_client.archived_ids == ["thanks-1"]
