@@ -224,6 +224,8 @@ class EmailClient:
 
                     msg_namespace = SimpleNamespace(
                         **address_fields,
+                        # Kept so a From that won't parse can be logged as sent.
+                        raw_from=str(email_message.get("From", ""))[:MAX_HEADER_CHARS],
                         subject=subject,
                         body=body,
                         id=id,

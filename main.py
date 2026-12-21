@@ -1110,7 +1110,11 @@ def check_for_new_event(headless=True, pending_open=None):
                 # dropped by the parser) can't be authorized: archive it quietly
                 # rather than fail and retry it.
                 if len(email.From or []) != 1:
-                    logger.warning(f"SECURITY: From does not name exactly one address: {email.From}")
+                    logger.warning(
+                        "SECURITY: From does not name exactly one address, so "
+                        f"the email was archived unread: {getattr(email, 'raw_from', email.From)!r} "
+                        f"(subject {getattr(email, 'subject', '')!r})"
+                    )
                     email_client.mark_email_as_read(email)
                     email_client.archive_email(email)
                     continue

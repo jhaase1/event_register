@@ -73,10 +73,10 @@ def _auto_reply_subject(email):
 
 def is_automatic(email):
     """True for machine-sent mail, never to be answered: marked so in its
-    headers, or a reply with an auto-reply subject ("Automatic reply: ...")."""
-    return bool(getattr(email, "auto_reply", False)) or (
-        _auto_reply_subject(email) and is_reply_or_forward(email)
-    )
+    headers, or with an auto-reply subject ("Automatic reply: ..."). A
+    responder may drop the reply headers, so each of its answers starts a
+    new thread: answering it even once per thread could loop."""
+    return bool(getattr(email, "auto_reply", False)) or _auto_reply_subject(email)
 
 
 def extract_user_intent(email, assumed_action="add"):
@@ -112,7 +112,7 @@ def extract_user_intent(email, assumed_action="add"):
     # An auto-reply subject on an email with no reply headers: never act on
     # it (it may be an out-of-office answering the bot's "Cancellation"), but
     # tell the sender once, in case a person wrote it.
-    if is_reply_or_forward(email) or _auto_reply_subject(email):
+    if is_reply_or_forward(email):
         logger.info("Reply or forward; asking for a new email.")
         return "redirect", None
 
