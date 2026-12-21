@@ -78,13 +78,17 @@ def test_replies_and_forwards_are_redirected(subject, body, extra):
     assert extract_user_intent(_email(subject, body, **extra)) == ("redirect", None)
 
 
-def test_reply_to_the_redirect_is_ignored():
+def test_reply_to_the_redirect_is_a_reply_like_any_other():
+    # main.py answers each sender once per thread, so this one goes unanswered
+    # there; the redirect itself says further replies won't be answered.
     email = _email(
         "Re: Mon, Jan,4th, 9:30a - 11a",
-        "ok\n\nOn Sun, Dec 20, 2026 at 5:26 PM Scheduler <s@x.com> wrote:\n> " + REDIRECT_TEXT,
+        "ok, cancel Jan 5 1-2pm\n\nOn Sun, Dec 20, 2026 at 5:26 PM Scheduler <s@x.com> wrote:\n> "
+        + REDIRECT_TEXT,
     )
 
-    assert extract_user_intent(email) == ("ignore", None)
+    assert extract_user_intent(email) == ("redirect", None)
+    assert "won't answer further replies" in REDIRECT_TEXT
 
 
 # Automatic replies are archived.

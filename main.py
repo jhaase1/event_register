@@ -15,7 +15,7 @@ from website import (
 from selenium.common.exceptions import WebDriverException
 from dwell import dwell_until, is_within_offset
 from email_client import EmailClient, mailbox
-from user_intent import REDIRECT_TEXT, extract_user_intent
+from user_intent import REDIRECT_TEXT, extract_user_intent, is_reply_or_forward
 from user_config import (
     extract_user_tag,
     validate_user_tag,
@@ -625,6 +625,8 @@ def _handle_email_failure(
                 "Something went wrong while handling this request, so I couldn't act on it. "
                 "The webmaster has been notified. Please register on the website or try again later.",
                 user_tag=user_tag,
+                # A reply or forward is answered only to its sender.
+                reply_all=not is_reply_or_forward(email),
             )
         except Exception:
             logger.exception("Could not reply about the failed request")
@@ -1385,20 +1387,29 @@ def check_for_new_event(headless=True, pending_open=None):
                 elif action == "redirect":
                     # Replies and forwards are never acted on. Answer only their
                     # sender, so the people copied on the thread don't get another email.
-                    # Once per thread: a sender that keeps replying without
-                    # quoting or marking itself automatic must not loop.
+                    # Once per sender per thread (the answer says so): a sender
+                    # that keeps replying without quoting or marking itself
+                    # automatic must not loop with the bot.
+                    sender = mailbox(email.From[0])
                     try:
-                        first_in_thread = events.mark_redirected(email.thread_id)
+                        told = events.was_redirected(email.thread_id, sender)
                     except Exception:
-                        logger.exception("Could not record the redirect; sending it anyway.")
-                        first_in_thread = True
-                    if first_in_thread:
+                        logger.exception("Could not check earlier redirects; answering anyway.")
+                        told = False
+                    if told:
+                        logger.info("Sender already told to send a new email here; archiving.")
+                    else:
                         logger.info("Reply or forward; asking the sender for a new email.")
-                        email_client.reply_to_email(
+                        sent = email_client.reply_to_email(
                             email, REDIRECT_TEXT, user_tag=user_tag, reply_all=False
                         )
-                    else:
-                        logger.info("Thread already told to send a new email; archiving.")
+                        # Recorded only once it went out, so a failed send is retried
+                        # on their next reply rather than never told.
+                        if sent:
+                            try:
+                                events.mark_redirected(email.thread_id, sender)
+                            except Exception:
+                                logger.exception("Could not record the redirect.")
 
                 elif action is None:
                     logger.info("Could not determine the action from the email.")

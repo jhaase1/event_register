@@ -160,13 +160,15 @@ class Events:
             )
         """
         )
-        # Threads already told "send a new email", so one that keeps getting
-        # replies (an auto-acknowledger, say) is answered only once.
+        # Who has been told "send a new email" in which thread, so a sender
+        # that keeps replying (an auto-acknowledger, say) is answered once.
         self.cursor.execute(
             """
             CREATE TABLE IF NOT EXISTS redirected_threads (
-                thread_id TEXT PRIMARY KEY,
-                redirected_at TIMESTAMP
+                thread_id TEXT NOT NULL,
+                sender TEXT NOT NULL,
+                redirected_at TIMESTAMP,
+                PRIMARY KEY (thread_id, sender)
             )
         """
         )
@@ -618,15 +620,22 @@ class Events:
         self.cursor.execute("DELETE FROM email_failures WHERE last_failure < ?", (cutoff,))
         self.conn.commit()
 
-    def mark_redirected(self, thread_id, when=None):
-        """Records that a thread got the "send a new email" answer. True the
-        first time for a thread, False after that."""
+    def was_redirected(self, thread_id, sender):
+        """True if this sender was already told "send a new email" in this thread."""
         self.cursor.execute(
-            "INSERT OR IGNORE INTO redirected_threads (thread_id, redirected_at) VALUES (?, ?)",
-            (thread_id, _to_db_timestamp(when or datetime.now())),
+            "SELECT 1 FROM redirected_threads WHERE thread_id = ? AND sender = ?",
+            (thread_id, sender),
+        )
+        return self.cursor.fetchone() is not None
+
+    def mark_redirected(self, thread_id, sender, when=None):
+        """Records that this sender was told "send a new email" in this thread."""
+        self.cursor.execute(
+            "INSERT OR IGNORE INTO redirected_threads (thread_id, sender, redirected_at) "
+            "VALUES (?, ?, ?)",
+            (thread_id, sender, _to_db_timestamp(when or datetime.now())),
         )
         self.conn.commit()
-        return self.cursor.rowcount == 1
 
     def remove_old_redirects(self, n_days):
         cutoff = _to_db_timestamp(datetime.now() - timedelta(days=n_days))

@@ -29,10 +29,11 @@ class FakeEvents:
     def clear_email_failures(self, message_id):
         pass
 
-    def mark_redirected(self, thread_id):
-        first = thread_id not in getattr(self, "_redirected", set())
-        self._redirected = getattr(self, "_redirected", set()) | {thread_id}
-        return first
+    def was_redirected(self, thread_id, sender):
+        return (thread_id, sender) in getattr(self, "_redirected", set())
+
+    def mark_redirected(self, thread_id, sender):
+        self._redirected = getattr(self, "_redirected", set()) | {(thread_id, sender)}
 
     def close(self):
         self.closed = True
@@ -74,6 +75,7 @@ class FakeEmailClient:
         self.replied_ids.append(email.id)
         self.reply_bodies.append(reply_plaintext)
         self.reply_all_flags.append(reply_all)
+        return None if getattr(self, "fail_sends", False) else {"id": "sent"}
 
     def send_notification(self, subject, body, user_tag=None):
         self.notifications.append((subject, body))
@@ -407,15 +409,10 @@ def test_sender_check_compares_mailboxes_like_the_copy_check(monkeypatch):
     assert seen == ["dots-1"]
 
 
-def test_only_one_redirect_per_thread(monkeypatch):
-    emails = [
-        _make_email("ack-1", subject="Re: Event Registration Confirmation: Jan 6 1-2pm"),
-        _make_email("ack-2", subject="Re: Event Registration Confirmation: Jan 6 1-2pm"),
-    ]
-    for e in emails:
-        e.thread_id = "same-thread"
+def _redirect_run(monkeypatch, emails, fail_sends=False, events=None):
     fake_client = FakeEmailClient(emails=emails, sender_authorized=True)
-    shared_events = FakeEvents()
+    fake_client.fail_sends = fail_sends
+    shared_events = events or FakeEvents()
 
     monkeypatch.setattr(main, "EmailClient", lambda: fake_client)
     monkeypatch.setattr(main, "Events", lambda: shared_events)
@@ -423,8 +420,51 @@ def test_only_one_redirect_per_thread(monkeypatch):
     monkeypatch.setattr(main, "validate_user_tag", lambda user_tag: user_tag)
     monkeypatch.setattr(main, "is_sender_allowed", lambda *_args, **_kwargs: True)
     monkeypatch.setattr(main, "extract_user_intent", lambda _email: ("redirect", None))
+    main.check_for_new_event(headless=True)
+    return fake_client, shared_events
+
+
+def _thread_reply(message_id, sender):
+    email = _make_email(message_id, subject="Re: Event Registration Confirmation: Jan 6 1-2pm")
+    email.thread_id = "same-thread"
+    email.From = [sender]
+    return email
+
+
+def test_one_redirect_per_sender_per_thread(monkeypatch):
+    client, _events = _redirect_run(monkeypatch, [
+        _thread_reply("robin-1", "robin@example.com"),
+        _thread_reply("robin-2", "Robin@Example.com"),
+        _thread_reply("john-1", "john@example.com"),
+    ])
+
+    # Robin's second reply gets nothing; John's first still gets the answer.
+    assert client.replied_ids == ["robin-1", "john-1"]
+    assert client.archived_ids == ["robin-1", "robin-2", "john-1"]
+
+
+def test_failed_redirect_send_is_not_recorded(monkeypatch):
+    client, events = _redirect_run(
+        monkeypatch, [_thread_reply("robin-1", "robin@example.com")], fail_sends=True
+    )
+
+    assert client.replied_ids == ["robin-1"]
+    assert not events.was_redirected("same-thread", "robin@example.com")
+
+
+def test_failure_on_a_reply_answers_only_its_sender(monkeypatch):
+    email = _thread_reply("robin-1", "robin@example.com")
+    fake_client = FakeEmailClient(emails=[email], sender_authorized=True)
+
+    monkeypatch.setattr(main, "EmailClient", lambda: fake_client)
+    monkeypatch.setattr(main, "Events", FakeEvents)
+    monkeypatch.setattr(main, "extract_user_tag", lambda *_args, **_kwargs: "default")
+    monkeypatch.setattr(main, "validate_user_tag", lambda user_tag: user_tag)
+    monkeypatch.setattr(main, "is_sender_allowed", lambda *_args, **_kwargs: True)
+    monkeypatch.setattr(
+        main, "extract_user_intent", lambda _email: (_ for _ in ()).throw(RuntimeError("boom"))
+    )
 
     main.check_for_new_event(headless=True)
 
-    assert fake_client.replied_ids == ["ack-1"]
-    assert fake_client.archived_ids == ["ack-1", "ack-2"]
+    assert fake_client.reply_all_flags == [False]

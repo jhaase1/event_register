@@ -4,14 +4,14 @@ from logging_config import get_logger
 logger = get_logger(__name__)
 logger.setLevel("DEBUG")
 
-# The answer to a reply or forward. main.py sends it; a reply to it is ignored
-# so the two can't ping-pong.
+# The answer to a reply or forward. main.py sends it once per sender per
+# thread, so it can't ping-pong; it says so, so nobody waits on a later reply.
 REDIRECT_TEXT = (
-    "I only act on new emails, not replies or forwards. To change a registration, "
-    'send me a new email (not a reply or forward, and without "Re:" or "Fwd:" at '
-    "the start of the subject) with the date and time."
+    "I only act on new emails, not replies or forwards, so I didn't act on this one. "
+    "To change a registration, send me a new email (not a reply or forward, and "
+    'without "Re:" or "Fwd:" at the start of the subject) with the date and time. '
+    "I won't answer further replies in this thread."
 )
-_REDIRECT_MARKER = "I only act on new emails"
 
 # Reply and forward prefixes, possibly stacked: "Re:", "AW:", "SV:", "RE[2]:",
 # "Fwd:", "WG:", "TR:", "RV:", "VB:", "VS:", "ENC:", "PD:" and the like. Not
@@ -80,8 +80,8 @@ def extract_user_intent(email, assumed_action="add"):
     Returns:
         (action, event_details). action is "add", "remove", "report",
         "redirect" (a reply or forward: tell its sender to send a new email),
-        "ignore" (an automatic reply, or a reply to the redirect: archive it
-        without answering), or None when the email couldn't be understood.
+        "ignore" (an automatic reply: archive it without answering), or None
+        when the email couldn't be understood.
     """
     logger.info("Extracting user intent from email.")
     logger.debug(f"Email subject: {email.subject}")
@@ -99,9 +99,6 @@ def extract_user_intent(email, assumed_action="add"):
         return "ignore", None
 
     if is_reply_or_forward(email):
-        if _REDIRECT_MARKER in (email.body or ""):
-            logger.info("Reply to the bot's redirect ignored.")
-            return "ignore", None
         logger.info("Reply or forward; asking for a new email.")
         return "redirect", None
 

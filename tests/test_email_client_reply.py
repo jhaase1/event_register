@@ -313,7 +313,7 @@ def test_auto_generated_mail_from_a_users_automation_is_not_an_auto_reply():
 def test_odd_bracketed_address_never_falls_back_to_the_display_name():
     extract = email_client.EmailClient.extract_email_address
 
-    assert extract('"robin@x.com" <attacker@evil.com.>') == ["attacker@evil.com."]
+    assert extract('"robin@x.com" <attacker@evil.com.>') == []
     assert extract('"robin@x.com" <a!b@evil.com>') == ["a!b@evil.com"]
     assert extract('"robin@x.com" <not an address>') == []
 
@@ -588,3 +588,11 @@ def test_raw_utf8_subject_reads_with_the_modern_policy():
 
 def test_subject_is_capped():
     assert len(email_client.EmailClient.clean_subject("x" * 50000)) == email_client.MAX_HEADER_CHARS
+
+
+def test_address_with_a_comma_never_becomes_two_recipients():
+    extract = email_client.EmailClient.extract_email_address
+
+    assert extract("<john+a,attacker@gmail.com>") == []
+    assert extract("<a;b@x.com>") == []
+    assert extract("<a:b@x.com>") == []

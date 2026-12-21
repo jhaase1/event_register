@@ -22,6 +22,14 @@ from google.auth.exceptions import RefreshError
 from logging_config import get_logger
 from user_config import is_sender_allowed
 
+# An address as it may appear in a header we send: RFC 5322 dot-atom local
+# part, dotted domain. Nothing (",", ";", ":", "(", "[", "\\") that could turn
+# into a second recipient when the address is written into To or Cc.
+ADDRESS_RE = re.compile(
+    r"[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+(?:\.[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+)*"
+    r"@[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)+"
+)
+
 # Every unread email is parsed before any sender check, so cap what is read.
 MAX_BODY_BYTES = 200_000
 MAX_HEADER_CHARS = 10_000
@@ -694,7 +702,7 @@ class EmailClient:
             address = brackets[-1].strip()
             if any(b.strip().lower() != address.lower() for b in brackets):
                 return None
-            if not re.fullmatch(r"[^\s@<>\"]+@[^\s@<>\"]+", address):
+            if not ADDRESS_RE.fullmatch(address):
                 return None
             # Any other address outside the brackets makes it ambiguous.
             if any(t.lower() != address.lower() for t in outside_tokens):
@@ -703,7 +711,7 @@ class EmailClient:
         if len(outside_tokens) != 1:
             return None
         address = outside_tokens[0]
-        return address if re.fullmatch(r"[^\s@<>\"]+@[^\s@<>\"]+", address) else None
+        return address if ADDRESS_RE.fullmatch(address) else None
 
     @staticmethod
     def extract_email_address(emails):
