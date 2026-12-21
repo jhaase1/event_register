@@ -56,6 +56,20 @@ REQUEST_WORD_RE = re.compile(
 )
 
 
+def _quote_start(body, outlook=False, forward=False):
+    """Where quoted or forwarded history starts in a newline-normalized body."""
+    patterns = [GMAIL_QUOTE_RE] + (OUTLOOK_QUOTE_RES if outlook or forward else [])
+    patterns += FORWARD_START_RES if forward else []
+    starts = [m.start() for r in patterns for m in [r.search(body)] if m]
+    return min(starts) if starts else len(body)
+
+
+def _forwarded_text(body):
+    """The forwarded part of a forward's body (empty if none is marked)."""
+    body = (body or "").replace("\r\n", "\n").replace("\r", "\n")
+    return body[_quote_start(body, forward=True):]
+
+
 def _strip_quoted_reply_text(body, outlook=False, forward=False):
     """Return only the newest user-authored body content from reply threads,
     and with forward=True only the forwarder's own text."""
@@ -63,10 +77,7 @@ def _strip_quoted_reply_text(body, outlook=False, forward=False):
         return ""
 
     body = body.replace("\r\n", "\n").replace("\r", "\n")
-    patterns = [GMAIL_QUOTE_RE] + (OUTLOOK_QUOTE_RES if outlook or forward else [])
-    patterns += FORWARD_START_RES if forward else []
-    starts = [m.start() for r in patterns for m in [r.search(body)] if m]
-    newest = body[:min(starts)] if starts else body
+    newest = body[:_quote_start(body, outlook, forward)]
     # Drop quoted lines that begin with '>'.
     lines = [line for line in newest.splitlines() if not line.lstrip().startswith(">")]
     return "\n".join(lines).strip()
@@ -146,31 +157,50 @@ def extract_user_intent(email, assumed_action="add"):
 
 
 def _forward_intent(subject, body, assumed_action):
-    """A forward is a new request, but its commands come only from the
-    forwarder's own text: the forwarded email (often one of the bot's, like a
-    "Cancellation") would otherwise give its words to the forward.
+    """A forward is a new request, read from the forwarder's own text first.
+
+    The forwarded email (often one of the bot's, like a "Cancellation", or a
+    report listing several events) must not lend its words or a different
+    event to the forward. So the action comes only from the forwarder's
+    text: the subject is the forwarded email's too. The event comes from the
+    forwarder's text, else the subject, else the forwarded text only if it
+    names exactly one. When the subject or forwarded text holds a command the
+    forwarder didn't give ("me too" on a "Cancellation"), or the event isn't
+    clear, ask back (None) rather than guess.
     """
     own_text = _strip_quoted_reply_text(body, forward=True)
+    forwarded = _forwarded_text(body)
+    subject_text = FORWARD_PREFIX_RE.sub("", subject)
     logger.debug(f"Forwarder's text: {own_text}")
-    if re.search(r"\breport", own_text, re.IGNORECASE):
+
+    def command(text):
+        if re.search(r"\breport", text, re.IGNORECASE):
+            return "report"
+        if re.search(r"\b(?:stop|cancel|remove)", text, re.IGNORECASE):
+            return "remove"
+        return None
+
+    action = command(own_text)
+    if action == "report":
         logger.info("Detected action: report")
         return "report", None
-
-    plain_body = (body or "").replace("\r\n", "\n")
-    event_details = (
-        extract_event_details(own_text)
-        or extract_event_details(FORWARD_PREFIX_RE.sub("", subject))
-        or extract_event_details(plain_body)
-    )
-    if not event_details:
-        logger.info("No event details found in the forward.")
+    if action is None and (command(subject_text) or command(forwarded)):
+        logger.info("Forwarded text holds a command the forwarder didn't give; asking.")
         return None, None
 
-    if re.search(r"\b(?:stop|cancel|remove)", own_text, re.IGNORECASE):
-        logger.info("Detected action: remove")
-        return "remove", event_details
-    logger.info(f"Detected action: {assumed_action}")
-    return assumed_action, event_details
+    forwarded_events = _all_event_details(forwarded)
+    event_details = (
+        extract_event_details(own_text)
+        or extract_event_details(subject_text)
+        or (forwarded_events[0] if len(forwarded_events) == 1 else None)
+    )
+    if not event_details:
+        logger.info("No single clear event in the forward.")
+        return None, None
+
+    action = action or assumed_action
+    logger.info(f"Detected action: {action}")
+    return action, event_details
 
 
 def extract_event_details(text):
@@ -183,23 +213,38 @@ def extract_event_details(text):
     Returns:
     A tuple containing the date and the time range if found, otherwise None.
     """
-    # Case-insensitive and tolerant of ordinal suffixes ("2nd") and abbreviated,
-    # colon-less times ("1p - 2:30p") since those show up verbatim when users
-    # copy an event's date/time straight off the events website. A comma may
-    # stand in for the space between month and day ("Mon, Jan,4th").
-    date_pattern = r'(?:[A-Za-z]{3},\s*)?[A-Za-z]{3,9}\.?(?:\s*,\s*|\s+)\d{1,2}(?:st|nd|rd|th)?'
-    time_pattern = r'\d{1,2}(?::\d{2})?\s*(?:[ap]\.?m?\.?)?\s*-\s*\d{1,2}(?::\d{2})?\s*[ap]\.?m?\.?'
-    pattern = re.compile(
-        rf'(?P<date>{date_pattern})\s*,?\s*(?P<time_range>{time_pattern})',
-        re.IGNORECASE,
-    )
-    match = pattern.search(text)
-
+    match = EVENT_RE.search(text or "")
     if match:
-        # Downstream parsers expect whitespace between month and day.
-        date = re.sub(r'\s*,\s*(?=\d)', ' ', match.group('date').strip())
-        time_range = match.group('time_range').strip()
+        date, time_range = _event_from_match(match)
         logger.debug(f"Extracted date: {date}, time range: {time_range}")
         return date, time_range
 
     return None
+
+
+def _all_event_details(text):
+    """Every distinct (date, time range) in the text, in order."""
+    events = []
+    for match in EVENT_RE.finditer(text or ""):
+        event = _event_from_match(match)
+        if event not in events:
+            events.append(event)
+    return events
+
+
+def _event_from_match(match):
+    # Downstream parsers expect whitespace between month and day.
+    date = re.sub(r'\s*,\s*(?=\d)', ' ', match.group('date').strip())
+    return date, match.group('time_range').strip()
+
+
+# Case-insensitive and tolerant of ordinal suffixes ("2nd") and abbreviated,
+# colon-less times ("1p - 2:30p") since those show up verbatim when users
+# copy an event's date/time straight off the events website. A comma may
+# stand in for the space between month and day ("Mon, Jan,4th").
+_DATE_PATTERN = r'(?:[A-Za-z]{3},\s*)?[A-Za-z]{3,9}\.?(?:\s*,\s*|\s+)\d{1,2}(?:st|nd|rd|th)?'
+_TIME_PATTERN = r'\d{1,2}(?::\d{2})?\s*(?:[ap]\.?m?\.?)?\s*-\s*\d{1,2}(?::\d{2})?\s*[ap]\.?m?\.?'
+EVENT_RE = re.compile(
+    rf'(?P<date>{_DATE_PATTERN})\s*,?\s*(?P<time_range>{_TIME_PATTERN})',
+    re.IGNORECASE,
+)

@@ -19,7 +19,62 @@ from googleapiclient.errors import HttpError
 from google.auth.exceptions import RefreshError
 
 from logging_config import get_logger
+from html.parser import HTMLParser
 from user_config import is_sender_allowed
+
+class _HTMLText(HTMLParser):
+    """Collects an HTML email's text with line breaks, skipping quoted
+    history (blockquotes, Gmail's gmail_quote) and non-text elements."""
+
+    BLOCKS = {"p", "div", "br", "tr", "li", "h1", "h2", "h3", "h4", "h5", "h6", "table"}
+    SKIP = {"blockquote", "style", "script", "head", "title"}
+    VOID = {"br", "hr", "img", "meta", "link", "input", "col", "area", "base", "wbr", "source"}
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.chunks = []
+        self.stack = []  # (tag, skipping) for open elements
+        self.skip_depth = 0
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "hr":
+            # Outlook's reply separator; matches the text "____" marker.
+            self.chunks.append("\n________________________________\n")
+            return
+        if tag in self.BLOCKS:
+            self.chunks.append("\n")
+        if tag in self.VOID:
+            return
+        classes = (dict(attrs).get("class") or "").lower()
+        skipping = tag in self.SKIP or "gmail_quote" in classes
+        self.stack.append((tag, skipping))
+        self.skip_depth += skipping
+
+    def handle_endtag(self, tag):
+        if tag in self.BLOCKS:
+            self.chunks.append("\n")
+        for i in range(len(self.stack) - 1, -1, -1):
+            if self.stack[i][0] == tag:
+                for _tag, skipping in self.stack[i:]:
+                    self.skip_depth -= skipping
+                del self.stack[i:]
+                break
+
+    def handle_data(self, data):
+        if not self.skip_depth:
+            self.chunks.append(data)
+
+
+def html_to_text(markup):
+    parser = _HTMLText()
+    try:
+        parser.feed(markup)
+        parser.close()
+    except Exception:
+        return re.sub(r"<[^>]+>", " ", markup)
+    text = "".join(parser.chunks).replace("\xa0", " ")
+    return re.sub(r"\n[ \t]*\n(?:[ \t]*\n)+", "\n\n", text).strip()
+
 
 EMAIL_CAPTURE_PATTERN = re.compile(r"^(.*?)?(?:<(.+@.+)>)?$")
 
@@ -172,14 +227,7 @@ class EmailClient:
                     ) for field in ["To", "From", "Cc"]
                 }
                 
-                body = ""
-                if email_message.is_multipart():
-                    for part in email_message.walk():
-                        if part.get_content_type() == "text/plain":
-                            body = part.get_payload(decode=True).decode("utf-8")
-                            break
-                else:
-                    body = email_message.get_payload(decode=True).decode("utf-8")
+                body = self.text_body(email_message)
 
                 id = msg["id"]
                 thread_id = msg["threadId"]
@@ -554,10 +602,11 @@ class EmailClient:
 
     @staticmethod
     def _split_address_header(value):
-        """Splits an address header into entries at commas outside quotes and
-        angle brackets. With unbalanced quotes, quotes are not honored."""
+        """Splits an address header into entries at commas outside quotes,
+        angle brackets and comments. With unbalanced quotes, quotes are not
+        honored."""
         for honor_quotes in (True, False):
-            parts, current, in_quote, in_angle = [], [], False, False
+            parts, current, in_quote, in_angle, depth = [], [], False, False, 0
             for char in value:
                 if char == '"' and honor_quotes and not in_angle:
                     in_quote = not in_quote
@@ -565,7 +614,11 @@ class EmailClient:
                     in_angle = True
                 elif char == ">" and not in_quote:
                     in_angle = False
-                if char == "," and not in_quote and not in_angle:
+                elif char == "(" and not in_quote:
+                    depth += 1
+                elif char == ")" and not in_quote and depth:
+                    depth -= 1
+                if char == "," and not in_quote and not in_angle and not depth:
                     parts.append("".join(current))
                     current = []
                 else:
@@ -576,16 +629,39 @@ class EmailClient:
         return parts
 
     @staticmethod
+    def _entry_address(entry):
+        """The one address an address-header entry names, or None when it
+        names none or is ambiguous. Ambiguous entries are dropped, never
+        guessed at: the sender's address is what gets authorized."""
+        # Comments ("(...)") are not part of the address and can hide one.
+        previous = None
+        while previous != entry:
+            previous, entry = entry, re.sub(r"\([^()]*\)", " ", entry)
+        brackets = re.findall(r"<([^<>]*)>", entry)
+        outside = re.sub(r'"[^"]*"', " ", re.sub(r"<[^<>]*>", " ", entry))
+        outside_tokens = [t for t in outside.split() if "@" in t]
+        if brackets:
+            address = brackets[-1].strip()
+            if len(brackets) > 1 or not re.fullmatch(r"[^\s@<>\"]+@[^\s@<>\"]+", address):
+                return None
+            # Any other address outside the brackets makes it ambiguous.
+            if any(t.strip(",;").lower() != address.lower() for t in outside_tokens):
+                return None
+            return address
+        if len(outside_tokens) != 1:
+            return None
+        address = outside_tokens[0].strip(",;")
+        return address if re.fullmatch(r"[^\s@<>\"]+@[^\s@<>\"]+", address) else None
+
+    @staticmethod
     def extract_email_address(emails):
         """Extracts the email addresses from address headers.
 
-        Each entry's address is the one in angle brackets when there is one,
-        so a display name is never taken as an address, even one that looks
-        like one ('"robin@x.com" <attacker@evil.com>' is attacker@evil.com).
-        Entries without brackets ("john@x.com", a malformed "John john@x.com")
-        give the address found in them. Parsed here rather than with
-        email.utils, whose handling of malformed headers differs between
-        Python versions.
+        Each entry gives the address in its angle brackets, or its one bare
+        address. A display name is never taken as an address, and an entry
+        that names more than one is dropped rather than guessed at. Parsed
+        here rather than with email.utils, whose handling of malformed
+        headers differs between Python versions.
 
         Args:
             emails: A header string, or a list of header strings or addresses
@@ -596,24 +672,35 @@ class EmailClient:
         if emails is None:
             return []
         values = emails if isinstance(emails, list) else [emails]
-        address_re = r"[\w.+'-]+@[\w-]+(?:\.[\w-]+)+"
         result = []
         for value in values:
             if not value:
                 continue
             for part in EmailClient._split_address_header(str(value)):
-                if "<" in part:
-                    # Only ever the bracketed address, even one that looks
-                    # odd: falling back to the rest would read the display name.
-                    inside = re.findall(r"<([^<>]*)>", part)
-                    address = inside[-1].strip() if inside else ""
-                    found = [address] if re.fullmatch(r"[^\s@]+@[^\s@]+", address) else []
-                else:
-                    found = re.findall(address_re, part)[:1]
-                for address in found:
-                    if address.lower() not in (a.lower() for a in result):
-                        result.append(address)
+                address = EmailClient._entry_address(part)
+                if address and address.lower() not in (a.lower() for a in result):
+                    result.append(address)
         return result
+
+    @staticmethod
+    def text_body(message):
+        """The message's text: its text/plain part, or else its text/html part
+        as text, with quoted history in blockquotes left out."""
+        parts = list(message.walk()) if message.is_multipart() else [message]
+        for wanted in ("text/plain", "text/html"):
+            for part in parts:
+                if part.get_content_type() != wanted:
+                    continue
+                payload = part.get_payload(decode=True)
+                if payload is None:
+                    continue
+                charset = part.get_content_charset() or "utf-8"
+                try:
+                    text = payload.decode(charset, errors="replace")
+                except LookupError:
+                    text = payload.decode("utf-8", errors="replace")
+                return text if wanted == "text/plain" else html_to_text(text)
+        return ""
 
 
 # Example usage:

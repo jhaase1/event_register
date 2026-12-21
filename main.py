@@ -1135,7 +1135,9 @@ def check_for_new_event(headless=True, pending_open=None):
                 # LAYER 2: User-specific authorization - sender must be authorized for this user_tag
                 # Even if sender passed global check (is in contacts), they must be explicitly
                 # authorized for the specific user account they're trying to access
-                sender_email = email_client.extract_email_address(email.From)[0]
+                # email.From is already parsed: check the same address the
+                # contacts check did, without parsing it again.
+                sender_email = email.From[0]
                 if not is_sender_allowed(sender_email, user_tag):
                     logger.warning(
                         f"SECURITY: Unauthorized access attempt - sender '{sender_email}' "

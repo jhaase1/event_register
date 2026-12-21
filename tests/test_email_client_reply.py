@@ -290,9 +290,10 @@ def test_malformed_entry_next_to_a_normal_one_keeps_both():
 
 
 def test_unquoted_address_like_display_name_is_not_the_sender():
+    # Two different addresses in one entry: ambiguous, so neither is used.
     extract = email_client.EmailClient.extract_email_address
 
-    assert extract("robin@x.com <attacker@evil.com>") == ["attacker@evil.com"]
+    assert extract("robin@x.com <attacker@evil.com>") == []
 
 
 def test_quoted_comma_in_display_name_does_not_split_the_entry():
@@ -348,3 +349,66 @@ def test_exchange_out_of_office_is_an_auto_reply():
     assert is_auto({"Auto-Submitted": "auto-generated", "In-Reply-To": "<m@x>"})
     assert is_auto({"X-Auto-Response-Suppress": "All", "In-Reply-To": "<m@x>"})
     assert not is_auto({"X-Auto-Response-Suppress": "All"})
+
+
+def test_address_hidden_in_a_comment_is_never_the_sender():
+    extract = email_client.EmailClient.extract_email_address
+
+    assert extract("attacker@evil.com (<robin@trusted.com>)") == ["attacker@evil.com"]
+    assert extract("a@b.com (Comment, here), c@d.com") == ["a@b.com", "c@d.com"]
+
+
+def test_bare_entry_with_two_addresses_is_dropped():
+    extract = email_client.EmailClient.extract_email_address
+
+    assert extract("robin@trusted.com attacker@evil.com") == []
+    assert extract('"robin@trusted.com" attacker@evil.com') == ["attacker@evil.com"]
+
+
+def test_odd_but_whole_address_is_kept_whole():
+    assert email_client.EmailClient.extract_email_address("<robin!x@trusted.com>") == [
+        "robin!x@trusted.com"
+    ]
+
+
+def _mime(content_type, payload, charset="utf-8"):
+    from email.message import Message
+    message = Message()
+    message.set_type(content_type)
+    message.set_payload(payload.encode(charset))
+    message.set_param("charset", charset)
+    return message
+
+
+def test_html_only_body_leaves_quoted_history_out():
+    message = _mime(
+        "text/html",
+        '<div dir="ltr">Thanks!</div><br><div class="gmail_quote"><div>On Sun wrote:</div>'
+        "<blockquote>I determined I need to register</blockquote></div>",
+    )
+
+    assert email_client.EmailClient.text_body(message) == "Thanks!"
+
+
+def test_html_only_outlook_body_keeps_separator_for_quote_cutting():
+    from user_intent import _strip_quoted_reply_text
+
+    message = _mime(
+        "text/html",
+        "<p>Thanks</p><hr><div id=divRplyFwdMsg><b>From:</b> S<br><b>Sent:</b> x</div>"
+        "<div>I determined I need to register</div>",
+    )
+    text = email_client.EmailClient.text_body(message)
+
+    assert _strip_quoted_reply_text(text, outlook=True) == "Thanks"
+
+
+def test_plain_text_part_is_preferred():
+    from email.mime.multipart import MIMEMultipart
+    from email.mime.text import MIMEText
+
+    message = MIMEMultipart("alternative")
+    message.attach(MIMEText("plain words", "plain"))
+    message.attach(MIMEText("<p>html words</p>", "html"))
+
+    assert email_client.EmailClient.text_body(message) == "plain words"

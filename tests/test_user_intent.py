@@ -187,7 +187,8 @@ def test_auto_reply_subject_on_a_bot_email_without_reply_headers_is_ignored():
     assert extract_user_intent(email) == ("ignore", None)
 
 
-def test_forwarded_cancellation_with_me_too_adds_not_removes():
+def test_forwarded_cancellation_with_me_too_asks_back():
+    # "me too" on a forwarded "Cancellation" could mean either: ask.
     email = _email(
         "Fwd: " + CANCELLATION,
         "me too please\n\n---------- Forwarded message ---------\nFrom: Scheduler <s@x.com>\n"
@@ -195,7 +196,7 @@ def test_forwarded_cancellation_with_me_too_adds_not_removes():
         "I am not going to register for the event.",
     )
 
-    assert extract_user_intent(email) == ("add", ("Mon, Jan 4th", "9:30a - 11a"))
+    assert extract_user_intent(email) == (None, None)
 
 
 def test_forward_with_cancel_in_own_text_removes():
@@ -221,3 +222,32 @@ def test_non_english_auto_reply_subject_is_ignored():
     email = _reply("Réponse automatique : " + CONFIRMATION, "Contactez Sam instead", in_reply_to="<m@x>")
 
     assert extract_user_intent(email) == ("ignore", None)
+
+
+def test_forward_of_a_cancel_request_with_no_own_text_asks_back():
+    email = _email(
+        "Fwd: cancel",
+        "---------- Forwarded message ---------\nFrom: John <j@x.com>\n\nPlease cancel Dec 3 6-7pm",
+    )
+
+    assert extract_user_intent(email) == (None, None)
+
+
+def test_forward_of_a_report_never_borrows_one_of_its_events():
+    email = _email(
+        "Fwd: report",
+        "Cancel the Dec 10 one\n\n---------- Forwarded message ---------\nFrom: S <s@x.com>\n\n"
+        "Dec 3 6-7pm\nDec 10 6-7pm",
+    )
+
+    assert extract_user_intent(email) == (None, None)
+
+
+def test_forward_with_own_event_and_cancel_removes_that_event():
+    email = _email(
+        "Fwd: report",
+        "Cancel Dec 10 6-7pm please\n\n---------- Forwarded message ---------\nFrom: S <s@x.com>\n\n"
+        "Dec 3 6-7pm\nDec 10 6-7pm",
+    )
+
+    assert extract_user_intent(email) == ("remove", ("Dec 10", "6-7pm"))
