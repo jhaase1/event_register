@@ -556,7 +556,7 @@ def test_unparseable_email_is_archived_and_reported(monkeypatch):
             return self
 
         def list(self, **_k):
-            self.result = {"messages": [{"id": "bad-1"}]}
+            self.result = {"messages": [{"id": "bad-1"}, {"id": "bad-2"}]}
             return self
 
         def get(self, **_k):
@@ -571,11 +571,18 @@ def test_unparseable_email_is_archived_and_reported(monkeypatch):
     client.creds = object()
     handled, notices = [], []
     client.mark_email_as_read = lambda e: handled.append(("read", e.id))
-    client.archive_email = lambda e: handled.append(("archived", e.id))
+
+    def archive(e):
+        if e.id == "bad-1":
+            raise ConnectionError("network down")
+        handled.append(("archived", e.id))
+
+    client.archive_email = archive
     client.send_notification = lambda subject, body, user_tag=None: notices.append(subject)
 
+    # An archive that fails doesn't stop the batch, and the two get one notice.
     assert client.read_new_emails() == []
-    assert handled == [("read", "bad-1"), ("archived", "bad-1")]
+    assert handled == [("read", "bad-1"), ("read", "bad-2"), ("archived", "bad-2")]
     assert notices == ["Email could not be read"]
 
 

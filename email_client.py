@@ -192,6 +192,7 @@ class EmailClient:
            
             msgs = []
 
+            unreadable_ids = []
             for message in messages:
                 msg = (
                     service.users()
@@ -239,21 +240,29 @@ class EmailClient:
                     # check) must not stop the others on every run: set it aside.
                     logger.exception(f"Could not parse email {message['id']}; archiving it.")
                     unreadable = SimpleNamespace(id=message["id"])
-                    self.mark_email_as_read(unreadable)
-                    self.archive_email(unreadable)
                     try:
-                        # Not answered (its sender wasn't checked), but not lost.
-                        self.send_notification(
-                            subject="Email could not be read",
-                            body=(
-                                f"Email {message['id']} failed to parse with an error and was "
-                                "archived without being handled. Find it in All Mail."
-                            ),
-                        )
+                        self.mark_email_as_read(unreadable)
+                        self.archive_email(unreadable)
                     except Exception:
-                        logger.exception("Could not send the unreadable-email notice.")
+                        logger.exception(f"Could not archive unreadable email {message['id']}.")
+                    unreadable_ids.append(message["id"])
                     continue
                 msgs.append(msg_namespace)
+
+            if unreadable_ids:
+                # Not answered (their senders weren't checked), but not lost.
+                # One notice per run, however many, so they can't flood it.
+                try:
+                    self.send_notification(
+                        subject="Email could not be read",
+                        body=(
+                            f"{len(unreadable_ids)} email(s) failed to parse with an error and "
+                            "were archived without being handled. Find them in All Mail: "
+                            + ", ".join(unreadable_ids[:20])
+                        ),
+                    )
+                except Exception:
+                    logger.exception("Could not send the unreadable-email notice.")
 
             logger.info(f"Found {len(msgs)} new emails.")
             logger.debug(f"Email details: {msgs}")

@@ -15,7 +15,13 @@ from website import (
 from selenium.common.exceptions import WebDriverException
 from dwell import dwell_until, is_within_offset
 from email_client import EmailClient, mailbox
-from user_intent import REDIRECT_TEXT, extract_user_intent, is_automatic, is_reply_or_forward
+from user_intent import (
+    REDIRECT_TEXT,
+    extract_user_intent,
+    has_auto_reply_subject,
+    is_automatic,
+    is_reply_or_forward,
+)
 from user_config import (
     extract_user_tag,
     validate_user_tag,
@@ -134,6 +140,10 @@ EMAIL_FAILURE_RETENTION_DAYS = 7
 # The redirect promises not to answer further replies in its thread, so it is
 # remembered far longer than failure counts.
 REDIRECT_RETENTION_DAYS = 180
+# Redirects for auto-reply subjects are recorded under this key, once per
+# sender: a responder that drops reply headers starts a new thread each
+# time, so a per-thread record would answer it every time.
+AUTO_REPLY_SUBJECT_KEY = "auto-reply-subject"
 
 # A speculative row found "not open yet" this many times stops going back to
 # speculative: the countdown evidently can't be trusted, so it's a failure.
@@ -624,7 +634,9 @@ def _handle_email_failure(
     # Never answer machine-sent mail, even to say something failed: an
     # auto-responder would answer back. A reply or forward never acts, and
     # its sender gets at most the one redirect, so it isn't answered either.
-    if authorized and not is_automatic(email) and not is_reply_or_forward(email):
+    if authorized and not (
+        is_automatic(email) or is_reply_or_forward(email) or has_auto_reply_subject(email)
+    ):
         try:
             email_client.reply_to_email(
                 email,
@@ -1393,8 +1405,9 @@ def check_for_new_event(headless=True, pending_open=None):
                     # that keeps replying without quoting or marking itself
                     # automatic must not loop with the bot.
                     sender = mailbox(email.From[0])
+                    key = AUTO_REPLY_SUBJECT_KEY if has_auto_reply_subject(email) else email.thread_id
                     try:
-                        told = events.was_redirected(email.thread_id, sender)
+                        told = events.was_redirected(key, sender)
                     except Exception:
                         # Fail closed: answering without the record could loop.
                         logger.exception("Could not check earlier redirects; not answering.")
@@ -1410,7 +1423,7 @@ def check_for_new_event(headless=True, pending_open=None):
                         # on their next reply rather than never told.
                         if sent:
                             try:
-                                events.mark_redirected(email.thread_id, sender)
+                                events.mark_redirected(key, sender)
                             except Exception:
                                 logger.exception("Could not record the redirect.")
 

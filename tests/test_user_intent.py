@@ -113,10 +113,14 @@ def test_auto_reply_subjects_on_replies_are_ignored(subject):
     "Automatic reply: " + CANCELLATION,
     "Out of office: please cancel Jan 5 1p-2p",
 ])
-def test_auto_reply_subject_without_reply_headers_is_ignored(subject):
-    # A responder that drops reply headers starts a new thread each time:
-    # answering it, even once per thread, could loop.
-    assert extract_user_intent(_email(subject, "Back Monday.")) == ("ignore", None)
+def test_auto_reply_subject_without_reply_headers_is_never_acted_on_but_answered(subject):
+    # main.py answers these once per sender, not per thread, so a responder
+    # that drops reply headers can't loop.
+    assert extract_user_intent(_email(subject, "Back Monday.")) == ("redirect", None)
+
+
+def test_auto_prefix_alone_is_not_an_auto_reply_subject():
+    assert extract_user_intent(_email("Auto: Jan 5 1-2pm", "")) == ("add", ("Jan 5", "1-2pm"))
 
 
 

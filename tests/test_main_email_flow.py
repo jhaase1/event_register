@@ -492,3 +492,16 @@ def test_failure_on_an_automatic_email_is_never_answered(monkeypatch):
 
     assert fake_client.replied_ids == []
 
+
+def test_auto_reply_subject_is_answered_once_per_sender_across_threads(monkeypatch):
+    emails = []
+    for n in range(3):
+        email = _make_email(f"ooo-{n}", subject="Out of office: Event Registration Cancellation")
+        email.thread_id = f"thread-{n}"
+        email.From = ["robin@example.com"]
+        emails.append(email)
+
+    client, _events = _redirect_run(monkeypatch, emails)
+
+    assert client.replied_ids == ["ooo-0"]
+    assert client.archived_ids == ["ooo-0", "ooo-1", "ooo-2"]

@@ -36,7 +36,7 @@ FORWARD_MARKER_RE = re.compile(
 # original subject and a colon ("Automatic reply: ..."); a person's own "Out of
 # office Dec 3" has no colon and may well be a request.
 AUTO_REPLY_SUBJECT_RE = re.compile(
-    r"^\s*(?:automatic reply|auto[- ]?reply|autoreply|out of (?:the )?office|auto"
+    r"^\s*(?:automatic reply|auto[- ]?reply|autoreply|out of (?:the )?office"
     r"|r\u00e9ponse automatique|automatische antwort|abwesenheitsnotiz"
     r"|respuesta autom\u00e1tica|risposta automatica|resposta autom\u00e1tica"
     r"|automatisch antwoord|automatiskt svar|automatisk svar)\s*:",
@@ -67,16 +67,18 @@ def is_reply_or_forward(email):
     )
 
 
-def _auto_reply_subject(email):
+def has_auto_reply_subject(email):
+    """True for an auto-reply subject ("Automatic reply: ..."), under any
+    reply or forward prefixes."""
     return bool(AUTO_REPLY_SUBJECT_RE.match(REPLY_OR_FORWARD_PREFIX_RE.sub("", email.subject or "")))
 
 
 def is_automatic(email):
     """True for machine-sent mail, never to be answered: marked so in its
-    headers, or with an auto-reply subject ("Automatic reply: ..."). A
-    responder may drop the reply headers, so each of its answers starts a
-    new thread: answering it even once per thread could loop."""
-    return bool(getattr(email, "auto_reply", False)) or _auto_reply_subject(email)
+    headers, or a reply with an auto-reply subject ("Automatic reply: ...")."""
+    return bool(getattr(email, "auto_reply", False)) or (
+        has_auto_reply_subject(email) and is_reply_or_forward(email)
+    )
 
 
 def extract_user_intent(email, assumed_action="add"):
@@ -109,10 +111,10 @@ def extract_user_intent(email, assumed_action="add"):
         logger.info("Automatic reply ignored.")
         return "ignore", None
 
-    # An auto-reply subject on an email with no reply headers: never act on
-    # it (it may be an out-of-office answering the bot's "Cancellation"), but
-    # tell the sender once, in case a person wrote it.
-    if is_reply_or_forward(email):
+    # An auto-reply subject on an email with no reply headers is never acted
+    # on either (it may be an out-of-office answering the bot's email), but
+    # its sender is told once, in case a person wrote it.
+    if is_reply_or_forward(email) or has_auto_reply_subject(email):
         logger.info("Reply or forward; asking for a new email.")
         return "redirect", None
 
