@@ -35,6 +35,15 @@ def test_reply_with_report_command_still_reports():
     assert details is None
 
 
+def test_comma_between_month_and_day_is_accepted_and_normalized():
+    email = _email("Mon, Jan,4th, 9:30a - 11a", "Robin J Ryan\r\n")
+
+    action, details = extract_user_intent(email)
+
+    assert action == "add"
+    assert details == ("Mon, Jan 4th", "9:30a - 11a")
+
+
 def test_reply_with_remove_command_and_event_still_removes():
     email = _email(
         "Re: can you remove this",

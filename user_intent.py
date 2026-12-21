@@ -80,8 +80,9 @@ def extract_event_details(text):
     """
     # Case-insensitive and tolerant of ordinal suffixes ("2nd") and abbreviated,
     # colon-less times ("1p - 2:30p") since those show up verbatim when users
-    # copy an event's date/time straight off the events website.
-    date_pattern = r'(?:[A-Za-z]{3},\s*)?[A-Za-z]{3,9}\.?\s+\d{1,2}(?:st|nd|rd|th)?'
+    # copy an event's date/time straight off the events website. A comma may
+    # stand in for the space between month and day ("Mon, Jan,4th").
+    date_pattern = r'(?:[A-Za-z]{3},\s*)?[A-Za-z]{3,9}\.?(?:\s*,\s*|\s+)\d{1,2}(?:st|nd|rd|th)?'
     time_pattern = r'\d{1,2}(?::\d{2})?\s*(?:[ap]\.?m?\.?)?\s*-\s*\d{1,2}(?::\d{2})?\s*[ap]\.?m?\.?'
     pattern = re.compile(
         rf'(?P<date>{date_pattern})\s*,?\s*(?P<time_range>{time_pattern})',
@@ -90,7 +91,8 @@ def extract_event_details(text):
     match = pattern.search(text)
 
     if match:
-        date = match.group('date').strip()
+        # Downstream parsers expect whitespace between month and day.
+        date = re.sub(r'\s*,\s*(?=\d)', ' ', match.group('date').strip())
         time_range = match.group('time_range').strip()
         logger.debug(f"Extracted date: {date}, time range: {time_range}")
         return date, time_range
