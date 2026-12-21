@@ -1,5 +1,6 @@
 import base64
 import email as email_lib
+from email import policy
 from types import SimpleNamespace
 
 import email_client
@@ -30,15 +31,20 @@ def _reply(monkeypatch, original, user_tag="default", scheduler=SCHEDULER, allow
     service = _FakeGmail()
     monkeypatch.setattr(email_client, "build", lambda *_a, **_k: service)
     monkeypatch.setattr(
-        email_client, "is_sender_allowed",
-        lambda address, tag: tag == user_tag and address.lower() in allowed,
+        "user_config.load_user_config",
+        lambda tag: {"email": "owner@example.com", "authorized_senders": sorted(allowed)}
+        if tag == user_tag else None,
     )
     client = email_client.EmailClient.__new__(email_client.EmailClient)
     client.creds = object()
     client.user = scheduler
     client.reply_to_email(original, "hello", user_tag=user_tag)
     raw = base64.urlsafe_b64decode(service.sent["raw"])
-    return email_lib.message_from_bytes(raw)
+    return email_lib.message_from_bytes(raw, policy=policy.default)
+
+
+def _text(message):
+    return message.get_body(("plain",)).get_content() if message.is_multipart() else message.get_content()
 
 
 def _original(From, To=(), Cc=()):
@@ -111,6 +117,7 @@ def test_reply_does_not_copy_recipients_unauthorized_for_the_user(monkeypatch):
 
     assert sent["To"] == "john@example.com"
     assert sent["Cc"] == "robin@example.com"
+    assert "I didn't copy attacker@evil.com" in _text(sent)
 
 
 def test_reply_without_user_tag_copies_nobody(monkeypatch):
@@ -144,3 +151,43 @@ def test_dots_only_ignored_for_gmail(monkeypatch):
     ), allowed=ALLOWED | {"sch.eduler@example.com"})
 
     assert sent["Cc"] == "sch.eduler@example.com, robin@example.com"
+
+
+def test_recipient_authorized_under_another_gmail_spelling_is_copied(monkeypatch):
+    sent = _reply(monkeypatch, _original(
+        From=["john@example.com"], To=[SCHEDULER, "RobinRyan@googlemail.com"],
+    ), allowed={"robin.ryan@gmail.com"})
+
+    assert sent["Cc"] == "RobinRyan@googlemail.com"
+    assert "didn't copy" not in _text(sent)
+
+
+def test_same_mailbox_twice_is_copied_once(monkeypatch):
+    sent = _reply(monkeypatch, _original(
+        From=["john@example.com"], To=["robin.ryan@gmail.com"], Cc=["robinryan@gmail.com"],
+    ), allowed={"robin.ryan@gmail.com"})
+
+    assert sent["Cc"] == "robin.ryan@gmail.com"
+
+
+def test_left_off_note_is_added_to_html_too(monkeypatch):
+    service = _FakeGmail()
+    monkeypatch.setattr(email_client, "build", lambda *_a, **_k: service)
+    monkeypatch.setattr(
+        "user_config.load_user_config",
+        lambda tag: {"email": "owner@example.com", "authorized_senders": []},
+    )
+    client = email_client.EmailClient.__new__(email_client.EmailClient)
+    client.creds = object()
+    client.user = SCHEDULER
+    client.reply_to_email(
+        _original(From=["john@example.com"], To=["<x>@evil.com"]),
+        "hello", reply_html="<p>hello</p>", user_tag="default",
+    )
+    sent = email_lib.message_from_bytes(
+        base64.urlsafe_b64decode(service.sent["raw"]), policy=policy.default
+    )
+
+    assert sent["Cc"] is None
+    html_body = sent.get_body(("html",)).get_content()
+    assert "I didn&#x27;t copy &lt;x&gt;@evil.com" in html_body

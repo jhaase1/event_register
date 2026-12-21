@@ -8,6 +8,7 @@ import sys
 from types import SimpleNamespace
 from email.message import EmailMessage
 import email
+import html
 
 from google.auth.transport.requests import Request
 from google.oauth2.credentials import Credentials
@@ -260,7 +261,8 @@ class EmailClient:
 
     @classmethod
     def _reply_recipients(cls, email, me, user_tag):
-        """Reply-all recipients as (to, cc): the sender, then the others on the email.
+        """Reply-all recipients as (to, cc, left_off): the sender, the others on
+        the email, and the others who were not copied.
 
         Every address of the scheduler itself is dropped, in any spelling that
         reaches its mailbox, so one user's tag is never shown to the other people
@@ -271,17 +273,21 @@ class EmailClient:
         """
         own_mailbox = cls._mailbox(me)
         seen = set()
+        left_off = []
 
         def keep(addresses, check_allowed):
             kept = []
             for address in addresses or []:
                 mailbox = cls._mailbox(address)
-                if mailbox == own_mailbox or address.lower() in seen:
+                if mailbox == own_mailbox or mailbox in seen:
                     continue
-                if check_allowed and not (user_tag and is_sender_allowed(address, user_tag)):
-                    logger.info(f"Not copying {address} on the reply: not authorized for '{user_tag}'.")
+                seen.add(mailbox)
+                if check_allowed and not (
+                    user_tag and is_sender_allowed(address, user_tag, normalize=cls._mailbox)
+                ):
+                    logger.warning(f"Not copying {address} on the reply: not authorized for '{user_tag}'.")
+                    left_off.append(address)
                     continue
-                seen.add(address.lower())
                 kept.append(address)
             return kept
 
@@ -289,8 +295,8 @@ class EmailClient:
         others = list(getattr(email, "To", None) or []) + list(getattr(email, "Cc", None) or [])
         cc = keep(others, check_allowed=True)
         if not to:
-            return cc, []
-        return to, cc
+            return cc, [], left_off
+        return to, cc, left_off
 
     def reply_to_email(self, email, reply_plaintext, reply_html=None, subject=None, user_tag=None):
         """Replies to an email."""
@@ -302,14 +308,24 @@ class EmailClient:
         try:
             service = build("gmail", "v1", credentials=self.creds, cache_discovery=False)
 
+            me = self.user.lower()
+            to, cc, left_off = self._reply_recipients(email, me, user_tag)
+            if left_off:
+                # Tell the sender, so a missing person is noticed rather than
+                # only logged. They put these addresses on the email themselves.
+                note = (
+                    f"I didn't copy {', '.join(left_off)} on this reply because "
+                    "they aren't authorized for this account."
+                )
+                reply_plaintext = f"{reply_plaintext}\n\n{note}"
+                if reply_html:
+                    reply_html = f"{reply_html}\n<p>{html.escape(note)}</p>"
+
             message = EmailMessage()
             message.set_content(reply_plaintext)
 
             if reply_html:
                 message.add_alternative(reply_html, subtype="html")
-
-
-            me = self.user.lower()
 
             # Use plus-tagged From address for user context
             if user_tag and user_tag != "default":
@@ -320,7 +336,6 @@ class EmailClient:
 
             logger.debug(f"Replying to email as: {from_address}")
 
-            to, cc = self._reply_recipients(email, me, user_tag)
             message['To'] = ", ".join(to)
             if cc:
                 message['Cc'] = ", ".join(cc)

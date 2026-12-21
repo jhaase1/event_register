@@ -327,3 +327,14 @@ def test_events_create_table_migrates_old_schema(tmp_path):
     assert events_db.cursor.fetchone() is None
 
     events_db.close()
+
+
+def test_is_sender_allowed_with_normalize_matches_both_sides(monkeypatch):
+    monkeypatch.setattr(
+        "user_config.load_user_config",
+        lambda _: {"email": "owner@example.com", "authorized_senders": ["Robin.Ryan@gmail.com"]},
+    )
+    strip_dots = lambda address: address.lower().replace(".", "")
+
+    assert is_sender_allowed("robinryan@gmail.com", "default") is False
+    assert is_sender_allowed("robinryan@gmail.com", "default", normalize=strip_dots) is True
