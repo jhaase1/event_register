@@ -649,9 +649,9 @@ class EmailClient:
     @staticmethod
     def _split_address_header(value):
         """Splits an address header into entries at commas outside quotes,
-        angle brackets and comments. With unbalanced quotes, quotes are not
-        honored."""
-        for honor_quotes in (True, False):
+        angle brackets and comments. A comment left open (a ":(" in a name)
+        is not honored, nor then are unbalanced quotes."""
+        for honor_quotes, honor_comments in ((True, True), (True, False), (False, False)):
             parts, current, in_quote, in_angle, depth = [], [], False, False, 0
             for char in value:
                 if char == '"' and honor_quotes and not in_angle:
@@ -660,7 +660,7 @@ class EmailClient:
                     in_angle = True
                 elif char == ">" and not in_quote:
                     in_angle = False
-                elif char == "(" and not in_quote:
+                elif char == "(" and not in_quote and honor_comments:
                     depth += 1
                 elif char == ")" and not in_quote and depth:
                     depth -= 1
@@ -670,7 +670,7 @@ class EmailClient:
                 else:
                     current.append(char)
             parts.append("".join(current))
-            if not in_quote:
+            if not in_quote and not depth:
                 return parts
         return parts
 
@@ -681,9 +681,11 @@ class EmailClient:
         guessed at: the sender's address is what gets authorized."""
         # Comments ("(...)") are not part of the address and can hide one.
         # One pass with a depth counter: nested comments can't make it slow.
-        # Parentheses inside a quoted name or the brackets are not comments.
+        # Parentheses inside a quoted name or the brackets are not comments,
+        # and one left open (a ":(" in a name) is not a comment either.
+        entry = entry[:MAX_HEADER_CHARS]
         kept, depth, in_quote, in_angle = [], 0, False, False
-        for char in entry[:MAX_HEADER_CHARS]:
+        for char in entry:
             if not depth and char == '"' and not in_angle:
                 in_quote = not in_quote
             elif not depth and not in_quote and char in "<>":
@@ -696,8 +698,10 @@ class EmailClient:
                 continue
             if not depth:
                 kept.append(char)
+        if not depth:
+            entry = "".join(kept)
         # A quoted display name may hold anything, brackets included.
-        entry = re.sub(r'"[^"]*"', " ", "".join(kept))
+        entry = re.sub(r'"[^"]*"', " ", entry)
         brackets = re.findall(r"<([^<>]*)>", entry)
         outside = re.sub(r"<[^<>]*>", " ", entry)
         outside_tokens = [

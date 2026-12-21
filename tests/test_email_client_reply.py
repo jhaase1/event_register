@@ -603,3 +603,12 @@ def test_address_with_a_comma_never_becomes_two_recipients():
     assert extract("<john+a,attacker@gmail.com>") == []
     assert extract("<a;b@x.com>") == []
     assert extract("<a:b@x.com>") == []
+
+
+def test_unclosed_parenthesis_in_a_name_keeps_the_addresses():
+    extract = email_client.EmailClient.extract_email_address
+
+    assert extract("Smith :( <s@x.com>, bot+alice@gmail.com") == ["s@x.com", "bot+alice@gmail.com"]
+    assert extract("Smith :( <s@x.com>") == ["s@x.com"]
+    # A closed comment still hides what it holds.
+    assert extract("(evil@x.com) <s@x.com>, b@y.com") == ["s@x.com", "b@y.com"]
