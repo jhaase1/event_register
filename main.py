@@ -721,6 +721,8 @@ def _reply_to_request(email_client, request_ref, body, user_tag, subject=None):
     original = SimpleNamespace(
         id=request_ref.get("message_id"),
         From=request_ref.get("from") or [],
+        To=request_ref.get("to") or [],
+        Cc=request_ref.get("cc") or [],
         subject=request_ref.get("subject") or "",
         message_id=request_ref.get("message_id"),
         thread_id=request_ref.get("thread_id"),
@@ -912,6 +914,8 @@ def _handle_unlisted_request(
         expected_event_day=requested_day,
         request_ref={
             "from": email.From,
+            "to": getattr(email, "To", None) or [],
+            "cc": getattr(email, "Cc", None) or [],
             "thread_id": email.thread_id,
             "message_id": email.message_id,
             "subject": email.subject,

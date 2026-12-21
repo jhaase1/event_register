@@ -247,6 +247,38 @@ class EmailClient:
         except HttpError as error:
             logger.info(f"An error occurred: {error}")
 
+    @staticmethod
+    def _reply_recipients(email, me):
+        """Reply-all recipients as (to, cc): the sender, then everyone else on the email.
+
+        Every address of the scheduler itself, plus-tagged or not, is dropped so
+        one user's tag is never shown to the other people on a reply.
+        """
+        base_local, _, base_domain = me.lower().partition('@')
+        base_local = base_local.split('+')[0]
+
+        def is_self(address):
+            local, _, domain = address.lower().partition('@')
+            return local.split('+')[0] == base_local and domain == base_domain
+
+        seen = set()
+
+        def keep(addresses):
+            kept = []
+            for address in addresses or []:
+                key = address.lower()
+                if key in seen or is_self(address):
+                    continue
+                seen.add(key)
+                kept.append(address)
+            return kept
+
+        to = keep(email.From)
+        cc = keep(list(getattr(email, "To", None) or []) + list(getattr(email, "Cc", None) or []))
+        if not to:
+            return cc, []
+        return to, cc
+
     def reply_to_email(self, email, reply_plaintext, reply_html=None, subject=None, user_tag=None):
         """Replies to an email."""
         logger.info(f"Replying to email with ID {email.id}...")
@@ -275,18 +307,11 @@ class EmailClient:
 
             logger.debug(f"Replying to email as: {from_address}")
 
-            # Strip self and any plus-tagged variants from recipients
-            base_local = me.split('@')[0].split('+')[0]
-            base_domain = me.split('@')[1] if '@' in me else ''
-            message['To'] = ", ".join([
-                address for address in email.From
-                if not ('@' in address
-                        and address.split('@')[0].split('+')[0].lower() == base_local
-                        and address.split('@')[1].lower() == base_domain)
-            ])
+            to, cc = self._reply_recipients(email, me)
+            message['To'] = ", ".join(to)
+            if cc:
+                message['Cc'] = ", ".join(cc)
             message['From'] = from_address
-            # Exclude Cc to prevent exposing other users' plus-tagged addresses
-            # message['Cc'] omitted intentionally for multi-user privacy
             message['Subject'] = subject or email.subject
             message['References'] = email.message_id
             message['In-Reply-To'] = email.message_id
