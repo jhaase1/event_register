@@ -380,3 +380,23 @@ def test_no_system_recipient_anywhere_is_archived_not_routed_to_default(monkeypa
 
     assert seen_tags == []
     assert client.archived_ids == ["bcc-2"]
+
+
+def test_sender_check_compares_mailboxes_like_the_copy_check(monkeypatch):
+    email = _make_email("dots-1", subject="Mon, Jan 4th 9:30a - 11a")
+    email.From = ["Robin.Ryan@gmail.com"]
+    fake_client = FakeEmailClient(emails=[email], sender_authorized=True)
+    seen = []
+
+    monkeypatch.setattr(main, "EmailClient", lambda: fake_client)
+    monkeypatch.setattr(main, "Events", FakeEvents)
+    monkeypatch.setattr(main, "validate_user_tag", lambda tag: tag)
+    monkeypatch.setattr(
+        "user_config.load_user_config",
+        lambda _tag: {"email": "owner@example.com", "authorized_senders": ["robinryan@gmail.com"]},
+    )
+    monkeypatch.setattr(main, "extract_user_intent", lambda e: seen.append(e.id) or ("ignore", None))
+
+    main.check_for_new_event(headless=True)
+
+    assert seen == ["dots-1"]

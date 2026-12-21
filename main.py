@@ -14,8 +14,8 @@ from website import (
 )
 from selenium.common.exceptions import WebDriverException
 from dwell import dwell_until, is_within_offset
-from email_client import EmailClient
-from user_intent import extract_user_intent
+from email_client import EmailClient, mailbox
+from user_intent import REDIRECT_TEXT, extract_user_intent
 from user_config import (
     extract_user_tag,
     validate_user_tag,
@@ -1156,7 +1156,9 @@ def check_for_new_event(headless=True, pending_open=None):
                 # email.From is already parsed: check the same address the
                 # contacts check did, without parsing it again.
                 sender_email = email.From[0]
-                if not is_sender_allowed(sender_email, user_tag):
+                # Compared by mailbox (Gmail dots and tags folded), as the
+                # contacts check and the copy-on-replies check do.
+                if not is_sender_allowed(sender_email, user_tag, normalize=mailbox):
                     logger.warning(
                         f"SECURITY: Unauthorized access attempt - sender '{sender_email}' "
                         f"tried to access user tag '{user_tag}'"
@@ -1375,21 +1377,16 @@ def check_for_new_event(headless=True, pending_open=None):
                     )
 
                 elif action == "ignore":
-                    # e.g. a "Thanks!" reply-all or an out-of-office: answering
-                    # it would only start another round, so just archive it below.
-                    logger.info("Reply with no request; archiving without answering.")
+                    # An out-of-office, or a reply to the redirect: answering it
+                    # would only start another round, so just archive it below.
+                    logger.info("Automatic reply or reply to the redirect; archiving.")
 
                 elif action == "redirect":
-                    # Replies are never acted on. Answer only their sender, so
-                    # the people copied on the thread don't get another email.
-                    logger.info("Reply may be a request; asking the sender for a new email.")
+                    # Replies and forwards are never acted on. Answer only their
+                    # sender, so the people copied on the thread don't get another email.
+                    logger.info("Reply or forward; asking the sender for a new email.")
                     email_client.reply_to_email(
-                        email,
-                        "I only act on new emails, not replies. To change a registration, "
-                        "send me a new email (not a reply, and without \"Re:\" at the start "
-                        "of the subject) with the date and time.",
-                        user_tag=user_tag,
-                        reply_all=False,
+                        email, REDIRECT_TEXT, user_tag=user_tag, reply_all=False
                     )
 
                 elif action is None:

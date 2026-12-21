@@ -384,33 +384,6 @@ def _mime(content_type, payload, charset="utf-8"):
     return message
 
 
-def test_html_only_body_marks_quoted_history():
-    message = _mime(
-        "text/html",
-        '<div dir="ltr">Thanks!</div><br><div class="gmail_quote"><div>On Sun wrote:</div>'
-        "<blockquote>I determined I need to register</blockquote></div>",
-    )
-
-    from user_intent import _strip_quoted_reply_text
-
-    text = email_client.EmailClient.text_body(message)
-    assert text.startswith("Thanks!")
-    assert _strip_quoted_reply_text(text, outlook=True) == "Thanks!"
-
-
-def test_html_only_outlook_body_keeps_separator_for_quote_cutting():
-    from user_intent import _strip_quoted_reply_text
-
-    message = _mime(
-        "text/html",
-        "<p>Thanks</p><hr><div id=divRplyFwdMsg><b>From:</b> S<br><b>Sent:</b> x</div>"
-        "<div>I determined I need to register</div>",
-    )
-    text = email_client.EmailClient.text_body(message)
-
-    assert _strip_quoted_reply_text(text, outlook=True) == "Thanks"
-
-
 def test_plain_text_part_is_preferred():
     from email.mime.multipart import MIMEMultipart
     from email.mime.text import MIMEText
@@ -420,20 +393,6 @@ def test_plain_text_part_is_preferred():
     message.attach(MIMEText("<p>html words</p>", "html"))
 
     assert email_client.EmailClient.text_body(message) == "plain words"
-
-
-def test_html_with_unclosed_head_still_has_its_body():
-    assert email_client.html_to_text(
-        "<html><head><meta charset=utf-8><body><p>Cancel Jan 5 1-2pm</p></body></html>"
-    ) == "Cancel Jan 5 1-2pm"
-
-
-def test_html_table_cells_stay_apart():
-    from user_intent import extract_event_details
-
-    text = email_client.html_to_text("<table><tr><td>Jan 4</td><td>10am-11am</td></tr></table>")
-
-    assert extract_event_details(text) == ("Jan 4", "10am-11am")
 
 
 def test_stray_at_sign_in_display_name_is_not_a_second_address():
@@ -455,16 +414,8 @@ def test_attachments_and_attached_emails_are_not_the_body():
     message.attach(notes)
     message.attach(MIMEMessage(MIMEText("cancel Jan 10 1-2pm", "plain")))
 
-    assert email_client.EmailClient.text_body(message) == "Jan 6 1-2pm please"
-
-
-def test_marked_blockquotes_are_quoted_history():
-    to_text = email_client.html_to_text
-
-    assert to_text('<p>ok</p><blockquote type="cite">old</blockquote>') == "ok\n\n> old"
-    assert to_text(
-        '<p>ok</p><blockquote style="border-left: 1px solid #ccc">old</blockquote>'
-    ) == "ok\n\n> old"
+    # HTML-only bodies aren't read (as before); the attachments never are.
+    assert "cancel" not in email_client.EmailClient.text_body(message)
 
 
 def test_co_recipient_without_the_contacts_label_is_not_copied(monkeypatch):
@@ -494,10 +445,9 @@ def test_hostile_inputs_parse_quickly():
     import time
 
     start = time.perf_counter()
-    email_client.html_to_text("<span>x" * 40000)
     email_client.EmailClient.extract_email_address("(" * 20000 + ")" * 20000 + " a@b.com")
-    from user_intent import _strip_quoted_reply_text
-    _strip_quoted_reply_text("On " + "@" * 50000, outlook=True)
+    from user_intent import extract_user_intent
+    extract_user_intent(SimpleNamespace(subject="x", body="On " + "@" * 50000))
 
     assert time.perf_counter() - start < 5
 
@@ -580,7 +530,9 @@ def test_parenthesis_inside_quoted_name_is_not_a_comment():
     assert extract('"Ryan, Robin (Contractor" <r@b.com>') == ["r@b.com"]
 
 
-def test_contacts_network_error_means_unconfirmed_not_a_failed_reply(monkeypatch):
+def test_contacts_network_error_retries_senders_but_never_fails_a_reply(monkeypatch):
+    import pytest
+
     def broken(*_a, **_k):
         raise ConnectionError("network down")
 
@@ -588,8 +540,11 @@ def test_contacts_network_error_means_unconfirmed_not_a_failed_reply(monkeypatch
     client = email_client.EmailClient.__new__(email_client.EmailClient)
     client.creds = object()
 
-    assert client._contact_mailboxes() is None
-    assert client.is_sender_authorized("robin@example.com") is False
+    # A sender check raises, so the email is retried rather than archived.
+    with pytest.raises(ConnectionError):
+        client.is_sender_authorized("robin@example.com")
+    # The copy check just leaves the person off.
+    assert client._in_contacts_for_copy("robin@example.com") is False
 
 
 def test_unparseable_email_is_archived_and_reported(monkeypatch):

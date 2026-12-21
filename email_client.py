@@ -19,117 +19,22 @@ from googleapiclient.errors import HttpError
 from google.auth.exceptions import RefreshError
 
 from logging_config import get_logger
-from html.parser import HTMLParser
 from user_config import is_sender_allowed
-
-class _HTMLText(HTMLParser):
-    """Collects an HTML email's text with line breaks. Quoted history
-    (blockquotes, Gmail's gmail_quote) becomes "> " lines, as in a text
-    email, so reply handling drops it and forward handling can still read
-    it. Non-text elements are skipped."""
-
-    BLOCKS = {"p", "div", "br", "tr", "li", "h1", "h2", "h3", "h4", "h5", "h6", "table"}
-    CELLS = {"td", "th"}
-    SKIP = {"style", "script", "head", "title"}
-    VOID = {"br", "hr", "img", "meta", "link", "input", "col", "area", "base", "wbr", "source"}
-    QUOTE_START, QUOTE_END = "\x00quote+\x00", "\x00quote-\x00"
-
-    def __init__(self):
-        super().__init__(convert_charrefs=True)
-        self.chunks = []
-        # Open elements as (tag, skipping, quoting), with counts kept as they
-        # change so no call scans the stack: hostile input can nest deeply.
-        self.stack = []
-        self.open_tags = {}
-        self.skip_depth = 0
-
-    def _push(self, entry):
-        self.stack.append(entry)
-        self.open_tags[entry[0]] = self.open_tags.get(entry[0], 0) + 1
-        self.skip_depth += entry[1]
-
-    def _pop(self):
-        tag, skipping, quoting = self.stack.pop()
-        self.open_tags[tag] -= 1
-        self.skip_depth -= skipping
-        if quoting:
-            self.chunks.append("\n" + self.QUOTE_END + "\n")
-        return tag
-
-    def handle_starttag(self, tag, attrs):
-        if tag == "body":
-            # HTML lets <head> go unclosed: nothing in it reaches the body.
-            while any(self.open_tags.get(t) for t in self.SKIP):
-                self._pop()
-        if tag == "hr":
-            # Outlook's reply separator; matches the text "____" marker.
-            self.chunks.append("\n________________________________\n")
-            return
-        if tag in self.BLOCKS:
-            self.chunks.append("\n")
-        if tag in self.CELLS:
-            self.chunks.append(" ")
-        if tag in self.VOID:
-            return
-        attributes = dict(attrs)
-        classes = (attributes.get("class") or "").lower()
-        style = (attributes.get("style") or "").replace(" ", "").lower()
-        # A blockquote is quoted history when marked as one (Gmail's class,
-        # Apple's and Thunderbird's type=cite) or drawn with a left border;
-        # Gmail's "Indent more" is a plain blockquote with border:none.
-        quoting = "gmail_quote" in classes or (
-            tag == "blockquote"
-            and (
-                "quote" in classes
-                or (attributes.get("type") or "").lower() == "cite"
-                or "border-left:" in style
-            )
-        )
-        if quoting:
-            self.chunks.append("\n" + self.QUOTE_START + "\n")
-        self._push((tag, tag in self.SKIP, quoting))
-
-    def handle_endtag(self, tag):
-        if tag in self.BLOCKS:
-            self.chunks.append("\n")
-        if tag in self.CELLS:
-            self.chunks.append(" ")
-        if self.open_tags.get(tag):
-            # Each element is popped once, so this is linear overall.
-            while self._pop() != tag:
-                pass
-
-    def handle_data(self, data):
-        if not self.skip_depth:
-            self.chunks.append(data)
-
-    def text(self):
-        lines, depth = [], 0
-        for line in "".join(self.chunks).replace("\xa0", " ").split("\n"):
-            if line == self.QUOTE_START:
-                depth += 1
-            elif line == self.QUOTE_END:
-                depth = max(depth - 1, 0)
-            elif depth and line.strip():
-                lines.append("> " + line.strip())
-            else:
-                lines.append(line.rstrip())
-        return re.sub(r"\n(?:[ \t]*\n){2,}", "\n\n", "\n".join(lines)).strip()
-
-
-def html_to_text(markup):
-    parser = _HTMLText()
-    try:
-        parser.feed(markup[:MAX_BODY_BYTES])
-        parser.close()
-    except Exception:
-        return re.sub(r"<[^>]+>", " ", markup)
-    return parser.text()
-
 
 # Every unread email is parsed before any sender check, so cap what is read.
 MAX_BODY_BYTES = 200_000
 MAX_HEADER_CHARS = 10_000
+
+def mailbox(address):
+    """The mailbox an address delivers to, as far as can be known: lowercased,
+    and for Gmail with dots and any plus tag removed and googlemail.com folded
+    into gmail.com. Other domains keep their plus tag, since there it may name
+    a separate mailbox or alias."""
+    local, _, domain = address.strip().lower().partition('@')
+    if domain in ("gmail.com", "googlemail.com"):
+        local, domain = local.split('+')[0].replace('.', ''), "gmail.com"
+    return f"{local}@{domain}"
+
 
 EMAIL_CAPTURE_PATTERN = re.compile(r"^(.*?)?(?:<(.+@.+)>)?$")
 
@@ -202,7 +107,9 @@ class EmailClient:
 
     def _contact_mailboxes(self):
         """The mailboxes of every contact (all pages), loaded once per client.
-        Returns None when they can't be read, which is not the same as no."""
+        Returns None on an API error, which is not the same as no. Other
+        errors (network, auth) are raised, so the email is retried rather
+        than taken for an unknown sender."""
         cached = getattr(self, "_contacts_cache", None)
         if cached is not None:
             return cached
@@ -231,9 +138,7 @@ class EmailClient:
                 page_token = results.get("nextPageToken")
                 if not page_token:
                     break
-        except Exception as error:
-            # Network or auth trouble too: a reply must not fail over the
-            # Cc check after its action already ran.
+        except HttpError as error:
             logger.info(f"An error occurred reading contacts: {error}")
             return None
         self._contacts_cache = mailboxes
@@ -400,16 +305,7 @@ class EmailClient:
         except HttpError as error:
             logger.info(f"An error occurred: {error}")
 
-    @staticmethod
-    def _mailbox(address):
-        """The mailbox an address delivers to, as far as can be known: lowercased,
-        and for Gmail with dots and any plus tag removed and googlemail.com folded
-        into gmail.com. Other domains keep their plus tag, since there it may name
-        a separate mailbox or alias."""
-        local, _, domain = address.strip().lower().partition('@')
-        if domain in ("gmail.com", "googlemail.com"):
-            local, domain = local.split('+')[0].replace('.', ''), "gmail.com"
-        return f"{local}@{domain}"
+    _mailbox = staticmethod(mailbox)
 
     @classmethod
     def _is_own_address(cls, address, me):
@@ -419,6 +315,16 @@ class EmailClient:
             local, _, domain = a.strip().lower().partition('@')
             return cls._mailbox(f"{local.split('+')[0]}@{domain}")
         return untagged(address) == untagged(me)
+
+    def _in_contacts_for_copy(self, address):
+        """The contacts check for copying someone on a reply. Any error means
+        "couldn't confirm": a reply must not fail over the Cc check after its
+        action already ran."""
+        try:
+            return self.is_sender_authorized(address)
+        except Exception:
+            logger.exception(f"Could not check contacts for {address}; not copying them.")
+            return False
 
     def _reply_recipients(self, email, me, user_tag, reply_all=True):
         """Reply-all recipients as (to, cc, left_off): the sender, the others on
@@ -446,7 +352,7 @@ class EmailClient:
                 if check_allowed and not (
                     user_tag
                     and is_sender_allowed(address, user_tag, normalize=cls._mailbox)
-                    and self.is_sender_authorized(address)
+                    and self._in_contacts_for_copy(address)
                 ):
                     logger.warning(f"Not copying {address} on the reply: not authorized for '{user_tag}'.")
                     left_off.append(address)
@@ -832,23 +738,22 @@ class EmailClient:
 
     @staticmethod
     def text_body(message):
-        """The message's text: its text/plain part, or else its text/html part
-        as text, with quoted history in blockquotes left out."""
+        """The message's text, as before: its first text/plain body part, or a
+        single-part message's payload. Never an attachment or text inside an
+        attached email (an Outlook forward-as-attachment, say)."""
         parts = EmailClient._body_parts(message)
-        for wanted in ("text/plain", "text/html"):
-            for part in parts:
-                if part.get_content_type() != wanted:
-                    continue
-                payload = part.get_payload(decode=True)
-                if payload is None:
-                    continue
-                payload = payload[:MAX_BODY_BYTES]
-                charset = part.get_content_charset() or "utf-8"
-                try:
-                    text = payload.decode(charset, errors="replace")
-                except LookupError:
-                    text = payload.decode("utf-8", errors="replace")
-                return text if wanted == "text/plain" else html_to_text(text)
+        if message.is_multipart():
+            parts = [part for part in parts if part.get_content_type() == "text/plain"]
+        for part in parts[:1]:
+            payload = part.get_payload(decode=True)
+            if payload is None:
+                return ""
+            payload = payload[:MAX_BODY_BYTES]
+            charset = part.get_content_charset() or "utf-8"
+            try:
+                return payload.decode(charset, errors="replace")
+            except LookupError:
+                return payload.decode("utf-8", errors="replace")
         return ""
 
 
