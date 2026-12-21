@@ -103,8 +103,19 @@ def test_auto_reply_flag_is_ignored():
     "R\u00e9ponse automatique : " + CONFIRMATION,
     "Re: Automatic reply: " + CONFIRMATION,
 ])
-def test_auto_reply_subjects_are_ignored(subject):
-    assert extract_user_intent(_email(subject, "Back Monday.")) == ("ignore", None)
+def test_auto_reply_subjects_on_replies_are_ignored(subject):
+    email = _email(subject, "Back Monday.", in_reply_to="<bot@x>")
+
+    assert extract_user_intent(email) == ("ignore", None)
+
+
+@pytest.mark.parametrize("subject", [
+    "Automatic reply: " + CANCELLATION,
+    "Out of office: please cancel Jan 5 1p-2p",
+])
+def test_auto_reply_subject_without_reply_headers_is_never_acted_on_but_answered(subject):
+    assert extract_user_intent(_email(subject, "Back Monday.")) == ("redirect", None)
+
 
 
 def test_hostile_bodies_are_read_quickly():

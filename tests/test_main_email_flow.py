@@ -468,3 +468,47 @@ def test_failure_on_a_reply_answers_only_its_sender(monkeypatch):
     main.check_for_new_event(headless=True)
 
     assert fake_client.reply_all_flags == [False]
+
+
+def test_redirect_check_failing_archives_without_answering(monkeypatch):
+    class BrokenEvents(FakeEvents):
+        def was_redirected(self, thread_id, sender):
+            raise RuntimeError("database is locked")
+
+    client, _events = _redirect_run(
+        monkeypatch, [_thread_reply("robin-1", "robin@example.com")], events=BrokenEvents()
+    )
+
+    assert client.replied_ids == []
+    assert client.archived_ids == ["robin-1"]
+
+
+def test_failure_on_an_automatic_email_is_never_answered(monkeypatch):
+    email = _make_email("ooo-1", subject="Automatic reply: Event Registration Confirmation")
+    email.auto_reply = True
+    fake_client = FakeEmailClient(emails=[email], sender_authorized=True)
+
+    monkeypatch.setattr(main, "EmailClient", lambda: fake_client)
+    monkeypatch.setattr(main, "Events", FakeEvents)
+    monkeypatch.setattr(main, "extract_user_tag", lambda *_args, **_kwargs: "default")
+    monkeypatch.setattr(main, "validate_user_tag", lambda user_tag: user_tag)
+    monkeypatch.setattr(main, "is_sender_allowed", lambda *_args, **_kwargs: True)
+    monkeypatch.setattr(
+        main, "extract_user_intent", lambda _email: (_ for _ in ()).throw(RuntimeError("boom"))
+    )
+
+    main.check_for_new_event(headless=True)
+
+    assert fake_client.replied_ids == []
+
+
+def test_email_that_only_ccs_the_bot_is_not_routed_by_delivered_to(monkeypatch):
+    email = _make_email("cc-1")
+    email.To = ["robin@example.com"]
+    email.Cc = ["robin.pickleball.scheduler+john@gmail.com"]
+    email.delivered_to = ["robin.pickleball.scheduler+john@gmail.com"]
+
+    client, seen_tags = _route(monkeypatch, email)
+
+    assert seen_tags == []
+    assert client.archived_ids == ["cc-1"]

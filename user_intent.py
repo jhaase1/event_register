@@ -19,7 +19,8 @@ REDIRECT_TEXT = (
 # replies with those still carry an In-Reply-To header.
 REPLY_OR_FORWARD_PREFIX_RE = re.compile(
     r"^\s*(?:(?:re|aw|sv|antw|odp|ynt|fw|fwd|wg|tr|rv|vb|vs|vl|fs|enc|pd|doorst)"
-    r"\s*+(?:\[\d+\]\s*+)?:\s*+)+",
+    # No two whitespace runs side by side, so matching stays linear.
+    r"\s*(?:\[\d+\]\s*)?:\s*)+",
     re.IGNORECASE,
 )
 
@@ -66,6 +67,18 @@ def is_reply_or_forward(email):
     )
 
 
+def _auto_reply_subject(email):
+    return bool(AUTO_REPLY_SUBJECT_RE.match(REPLY_OR_FORWARD_PREFIX_RE.sub("", email.subject or "")))
+
+
+def is_automatic(email):
+    """True for machine-sent mail, never to be answered: marked so in its
+    headers, or a reply with an auto-reply subject ("Automatic reply: ...")."""
+    return bool(getattr(email, "auto_reply", False)) or (
+        _auto_reply_subject(email) and is_reply_or_forward(email)
+    )
+
+
 def extract_user_intent(email, assumed_action="add"):
     """
     Extracts the user's intent from an email.
@@ -92,13 +105,14 @@ def extract_user_intent(email, assumed_action="add"):
 
     # Never act on or answer machine-sent mail: an out-of-office reply to the
     # bot's own email would otherwise get an answer, and could loop.
-    if getattr(email, "auto_reply", False) or AUTO_REPLY_SUBJECT_RE.match(
-        REPLY_OR_FORWARD_PREFIX_RE.sub("", subject)
-    ):
+    if is_automatic(email):
         logger.info("Automatic reply ignored.")
         return "ignore", None
 
-    if is_reply_or_forward(email):
+    # An auto-reply subject on an email with no reply headers: never act on
+    # it (it may be an out-of-office answering the bot's "Cancellation"), but
+    # tell the sender once, in case a person wrote it.
+    if is_reply_or_forward(email) or _auto_reply_subject(email):
         logger.info("Reply or forward; asking for a new email.")
         return "redirect", None
 
@@ -144,14 +158,14 @@ def extract_event_details(text):
     # colon-less times ("1p - 2:30p") since those show up verbatim when users
     # copy an event's date/time straight off the events website. A comma may
     # stand in for the space between month and day ("Mon, Jan,4th").
-    # Possessive whitespace throughout, so a long run of it can only be
+    # No two whitespace runs side by side, so a long run of it can only be
     # split one way and the search stays linear on a hostile body.
-    date_pattern = r'(?:[A-Za-z]{3},\s*+)?[A-Za-z]{3,9}\.?(?:\s*+,\s*+|\s++)\d{1,2}(?:st|nd|rd|th)?'
+    date_pattern = r'(?:[A-Za-z]{3},\s*)?[A-Za-z]{3,9}\.?(?:\s*,\s*|\s+)\d{1,2}(?:st|nd|rd|th)?'
     time_pattern = (
-        r'\d{1,2}(?::\d{2})?(?:\s*+[ap]\.?m?\.?)?\s*+-\s*+\d{1,2}(?::\d{2})?\s*+[ap]\.?m?\.?'
+        r'\d{1,2}(?::\d{2})?(?:\s*[ap]\.?m?\.?)?\s*-\s*\d{1,2}(?::\d{2})?\s*[ap]\.?m?\.?'
     )
     pattern = re.compile(
-        rf'(?P<date>{date_pattern})\s*+(?:,\s*+)?(?P<time_range>{time_pattern})',
+        rf'(?P<date>{date_pattern})\s*(?:,\s*)?(?P<time_range>{time_pattern})',
         re.IGNORECASE,
     )
     match = pattern.search(text)

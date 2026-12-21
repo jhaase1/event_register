@@ -15,7 +15,7 @@ from website import (
 from selenium.common.exceptions import WebDriverException
 from dwell import dwell_until, is_within_offset
 from email_client import EmailClient, mailbox
-from user_intent import REDIRECT_TEXT, extract_user_intent, is_reply_or_forward
+from user_intent import REDIRECT_TEXT, extract_user_intent, is_automatic, is_reply_or_forward
 from user_config import (
     extract_user_tag,
     validate_user_tag,
@@ -131,6 +131,9 @@ ALREADY_OPEN_MARGIN = timedelta(minutes=1)
 # is authorized) is retried on later runs this many times in all.
 EMAIL_FAILURE_LIMIT = 3
 EMAIL_FAILURE_RETENTION_DAYS = 7
+# The redirect promises not to answer further replies in its thread, so it is
+# remembered far longer than failure counts.
+REDIRECT_RETENTION_DAYS = 180
 
 # A speculative row found "not open yet" this many times stops going back to
 # speculative: the countdown evidently can't be trusted, so it's a failure.
@@ -524,7 +527,7 @@ def register_for_next_event(headless=True):
     logger.info("Removing old events from the database.")
     events.remove_old_events(n_days=cleanup_days)
     events.remove_old_email_failures(n_days=EMAIL_FAILURE_RETENTION_DAYS)
-    events.remove_old_redirects(n_days=EMAIL_FAILURE_RETENTION_DAYS)
+    events.remove_old_redirects(n_days=REDIRECT_RETENTION_DAYS)
     events.close()
 
 
@@ -569,6 +572,15 @@ def _count_email_failure(events, email):
     except Exception:
         logger.exception("Could not count the failed attempt at an email")
         return EMAIL_FAILURE_LIMIT
+
+
+def _names_system(addresses, system_email):
+    """True if any of the addresses is one of the bot's own."""
+    try:
+        extract_user_tag(addresses or [], system_email=system_email)
+        return bool(addresses)
+    except ValueError:
+        return False
 
 
 def _clear_email_failures(events, email):
@@ -618,7 +630,9 @@ def _handle_email_failure(
     snapshots = _capture_failure(website, f"email_{user_tag}")
     if browser_error:
         _drop_website(websites, user_tag)
-    if authorized:
+    # Never answer machine-sent mail, even to say something failed: an
+    # auto-responder would answer back.
+    if authorized and not is_automatic(email):
         try:
             email_client.reply_to_email(
                 email,
@@ -1123,18 +1137,23 @@ def check_for_new_event(headless=True, pending_open=None):
                     continue
 
                 # Extract the user tag from the To address (filtered by the system
-                # email to avoid mismatches), else from Gmail's own Delivered-To
-                # (a Bcc, or a To entry too ambiguous to parse). An empty list
-                # would mean "default", so neither is used empty.
+                # email to avoid mismatches), else, for a Bcc, from Gmail's own
+                # Delivered-To. An empty list would mean "default", so neither
+                # is used empty.
                 user_tag = None
-                for recipients in (email.To, getattr(email, "delivered_to", None)):
-                    if not recipients:
-                        continue
+                try:
+                    user_tag = extract_user_tag(email.To, system_email=email_client.user) if email.To else None
+                except ValueError as e:
+                    # Missing system_email or other extraction error - treat as security event
+                    logger.error(f"Failed to extract user tag: {e}")
+                if user_tag is None and not _names_system(email.Cc, email_client.user):
+                    # Only a Bcc (the bot in neither To nor Cc) falls back to
+                    # Delivered-To; an email that just Cc's the bot is not for it.
                     try:
-                        user_tag = extract_user_tag(recipients, system_email=email_client.user)
-                        break
+                        delivered = getattr(email, "delivered_to", None)
+                        if delivered:
+                            user_tag = extract_user_tag(delivered, system_email=email_client.user)
                     except ValueError as e:
-                        # Missing system_email or other extraction error - treat as security event
                         logger.error(f"Failed to extract user tag: {e}")
                 if user_tag is None:
                     email_client.mark_email_as_read(email)
@@ -1394,8 +1413,9 @@ def check_for_new_event(headless=True, pending_open=None):
                     try:
                         told = events.was_redirected(email.thread_id, sender)
                     except Exception:
-                        logger.exception("Could not check earlier redirects; answering anyway.")
-                        told = False
+                        # Fail closed: answering without the record could loop.
+                        logger.exception("Could not check earlier redirects; not answering.")
+                        told = True
                     if told:
                         logger.info("Sender already told to send a new email here; archiving.")
                     else:
