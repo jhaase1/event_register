@@ -25,13 +25,13 @@ from user_config import is_sender_allowed
 # An address as it may appear in a header we send: RFC 5322 dot-atom local
 # part, dotted domain. Nothing (",", ";", ":", "(", "[", "\\") that could turn
 # into a second recipient when the address is written into To or Cc.
-# Non-ASCII letters and digits (internationalized addresses), never spaces
-# or punctuation.
-_INTL = r"[^\W\x00-\x7f]"
-_ATOM = r"(?:[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]|" + _INTL + r")+"
-_LABEL_CHAR = r"(?:[A-Za-z0-9]|" + _INTL + r")"
-_LABEL = _LABEL_CHAR + r"(?:(?:" + _LABEL_CHAR + r"|-)*" + _LABEL_CHAR + r")?"
-ADDRESS_RE = re.compile(_ATOM + r"(?:\." + _ATOM + r")*@" + _LABEL + r"(?:\." + _LABEL + r")+")
+# ASCII only: an internationalized address (non-ASCII letters) can't be
+# answered without SMTPUTF8 sending, and Python's default parser reads one
+# sent as raw UTF-8 as replacement characters, so it is dropped instead.
+ADDRESS_RE = re.compile(
+    r"[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+(?:\.[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+)*"
+    r"@[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)+"
+)
 
 # Every unread email is parsed before any sender check, so cap what is read.
 MAX_BODY_BYTES = 200_000
@@ -217,7 +217,9 @@ class EmailClient:
 
                     address_fields = {
                         field: self.extract_email_address(
-                            email_message.get(field, "")
+                            email_message.get(field, ""),
+                            # Every From entry must be read: it is what gets authorized.
+                            strict=field == "From",
                         ) for field in ["To", "From", "Cc"]
                     }
                 
@@ -714,7 +716,8 @@ class EmailClient:
         outside = re.sub(r"<[^<>]*>", " ", entry)
         outside_tokens = [
             t.strip(",;'\"") for t in outside.split()
-            if re.fullmatch(r"[^\s@<>\"']+@[^\s@<>\"']+\.[^\s@<>\"']+", t.strip(",;'\""))
+            # No "." in the domain's classes, so a run of dots can't backtrack.
+            if re.fullmatch(r"[^\s@<>\"']+@[^\s@<>\"'.]+(?:\.[^\s@<>\"'.]+)+", t.strip(",;'\""))
         ]
         if brackets:
             address = brackets[-1].strip()
@@ -732,7 +735,7 @@ class EmailClient:
         return address if ADDRESS_RE.fullmatch(address) else None
 
     @staticmethod
-    def extract_email_address(emails):
+    def extract_email_address(emails, strict=False):
         """Extracts the email addresses from address headers.
 
         Each entry gives the address in its angle brackets, or its one bare
@@ -743,6 +746,9 @@ class EmailClient:
 
         Args:
             emails: A header string, or a list of header strings or addresses
+            strict: Return nothing at all if any entry can't be read, so a
+                From naming another mailbox can't pass as its one readable
+                address
 
         Returns:
             list: List of extracted email addresses, without duplicates
@@ -756,6 +762,8 @@ class EmailClient:
                 continue
             for part in EmailClient._split_address_header(str(value)[:MAX_HEADER_CHARS]):
                 address = EmailClient._entry_address(part)
+                if strict and address is None and part.strip():
+                    return []
                 if address and address.lower() not in (a.lower() for a in result):
                     result.append(address)
         return result

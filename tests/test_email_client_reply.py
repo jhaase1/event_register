@@ -624,11 +624,25 @@ def test_unclosed_parenthesis_in_a_name_keeps_the_addresses():
     assert extract("(evil@x.com) <s@x.com>, b@y.com") == ["s@x.com", "b@y.com"]
 
 
-def test_internationalized_addresses_are_read():
+def test_internationalized_addresses_are_dropped():
+    # Replies can't reach them without SMTPUTF8 sending.
     extract = email_client.EmailClient.extract_email_address
 
-    assert extract("Jos\u00e9 <jos\u00e9@example.com>") == ["jos\u00e9@example.com"]
-    assert extract("user@b\u00fccher.de") == ["user@b\u00fccher.de"]
-    # Non-ASCII spaces and punctuation still never make an address.
-    assert extract("<a\u00a0b@x.com>") == []
-    assert extract("<a\u201cb@x.com>") == []
+    assert extract("Jos\u00e9 <jos\u00e9@example.com>") == []
+    assert extract("user@b\u00fccher.de, j@x.com") == ["j@x.com"]
+
+
+def test_strict_from_with_an_unreadable_entry_names_nobody():
+    extract = email_client.EmailClient.extract_email_address
+
+    assert extract("boss@corp.com, x@evil.com y@evil.com", strict=True) == []
+    assert extract("boss@corp.com, x@evil.com y@evil.com") == ["boss@corp.com"]
+    assert extract("Boss <boss@corp.com>", strict=True) == ["boss@corp.com"]
+
+
+def test_bare_token_pattern_stays_fast_on_dot_runs():
+    import time
+
+    start = time.perf_counter()
+    email_client.EmailClient.extract_email_address("a@" + "." * 9990 + "@")
+    assert time.perf_counter() - start < 0.05
