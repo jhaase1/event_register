@@ -230,11 +230,6 @@ class EmailClient:
                         thread_id=thread_id,
                         message_id=message_id,
                         in_reply_to=email_message.get("In-Reply-To") or email_message.get("References"),
-                        # Gmail adds its own Delivered-To on top: the address that
-                        # actually received this, plus tag included.
-                        delivered_to=self.extract_email_address(
-                            (email_message.get_all("Delivered-To") or [])[:1]
-                        ),
                         auto_reply=self.is_auto_reply(email_message),
                     )
                 except Exception:

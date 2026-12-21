@@ -574,15 +574,6 @@ def _count_email_failure(events, email):
         return EMAIL_FAILURE_LIMIT
 
 
-def _names_system(addresses, system_email):
-    """True if any of the addresses is one of the bot's own."""
-    try:
-        extract_user_tag(addresses or [], system_email=system_email)
-        return bool(addresses)
-    except ValueError:
-        return False
-
-
 def _clear_email_failures(events, email):
     try:
         events.clear_email_failures(email.id)
@@ -631,16 +622,15 @@ def _handle_email_failure(
     if browser_error:
         _drop_website(websites, user_tag)
     # Never answer machine-sent mail, even to say something failed: an
-    # auto-responder would answer back.
-    if authorized and not is_automatic(email):
+    # auto-responder would answer back. A reply or forward never acts, and
+    # its sender gets at most the one redirect, so it isn't answered either.
+    if authorized and not is_automatic(email) and not is_reply_or_forward(email):
         try:
             email_client.reply_to_email(
                 email,
                 "Something went wrong while handling this request, so I couldn't act on it. "
                 "The webmaster has been notified. Please register on the website or try again later.",
                 user_tag=user_tag,
-                # A reply or forward is answered only to its sender.
-                reply_all=not is_reply_or_forward(email),
             )
         except Exception:
             logger.exception("Could not reply about the failed request")
@@ -1136,26 +1126,15 @@ def check_for_new_event(headless=True, pending_open=None):
 
                     continue
 
-                # Extract the user tag from the To address (filtered by the system
-                # email to avoid mismatches), else, for a Bcc, from Gmail's own
-                # Delivered-To. An empty list would mean "default", so neither
-                # is used empty.
-                user_tag = None
+                # Extract user tag from the To address (filter by system email to avoid mismatches)
                 try:
-                    user_tag = extract_user_tag(email.To, system_email=email_client.user) if email.To else None
+                    if not email.To:
+                        # An empty list would mean "default": not for the bot.
+                        raise ValueError("no To address")
+                    user_tag = extract_user_tag(email.To, system_email=email_client.user)
                 except ValueError as e:
                     # Missing system_email or other extraction error - treat as security event
                     logger.error(f"Failed to extract user tag: {e}")
-                if user_tag is None and not _names_system(email.Cc, email_client.user):
-                    # Only a Bcc (the bot in neither To nor Cc) falls back to
-                    # Delivered-To; an email that just Cc's the bot is not for it.
-                    try:
-                        delivered = getattr(email, "delivered_to", None)
-                        if delivered:
-                            user_tag = extract_user_tag(delivered, system_email=email_client.user)
-                    except ValueError as e:
-                        logger.error(f"Failed to extract user tag: {e}")
-                if user_tag is None:
                     email_client.mark_email_as_read(email)
                     email_client.archive_email(email)
                     continue

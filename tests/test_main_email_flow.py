@@ -369,16 +369,6 @@ def _route(monkeypatch, email):
     return fake_client, seen_tags
 
 
-def test_empty_to_falls_back_to_delivered_to(monkeypatch):
-    email = _make_email("bcc-1")
-    email.To = []
-    email.delivered_to = ["robin.pickleball.scheduler+john@gmail.com"]
-
-    _client, seen_tags = _route(monkeypatch, email)
-
-    assert seen_tags == ["john"]
-
-
 def test_no_system_recipient_anywhere_is_archived_not_routed_to_default(monkeypatch):
     email = _make_email("bcc-2")
     email.To = []
@@ -452,7 +442,7 @@ def test_failed_redirect_send_is_not_recorded(monkeypatch):
     assert not events.was_redirected("same-thread", "robin@example.com")
 
 
-def test_failure_on_a_reply_answers_only_its_sender(monkeypatch):
+def test_failure_on_a_reply_is_not_answered(monkeypatch):
     email = _thread_reply("robin-1", "robin@example.com")
     fake_client = FakeEmailClient(emails=[email], sender_authorized=True)
 
@@ -467,7 +457,8 @@ def test_failure_on_a_reply_answers_only_its_sender(monkeypatch):
 
     main.check_for_new_event(headless=True)
 
-    assert fake_client.reply_all_flags == [False]
+    assert fake_client.replied_ids == []
+    assert len(fake_client.notifications) == 1
 
 
 def test_redirect_check_failing_archives_without_answering(monkeypatch):
@@ -501,14 +492,3 @@ def test_failure_on_an_automatic_email_is_never_answered(monkeypatch):
 
     assert fake_client.replied_ids == []
 
-
-def test_email_that_only_ccs_the_bot_is_not_routed_by_delivered_to(monkeypatch):
-    email = _make_email("cc-1")
-    email.To = ["robin@example.com"]
-    email.Cc = ["robin.pickleball.scheduler+john@gmail.com"]
-    email.delivered_to = ["robin.pickleball.scheduler+john@gmail.com"]
-
-    client, seen_tags = _route(monkeypatch, email)
-
-    assert seen_tags == []
-    assert client.archived_ids == ["cc-1"]
