@@ -19,7 +19,7 @@ _REDIRECT_MARKER = "I only act on new emails"
 # replies with those still carry an In-Reply-To header.
 REPLY_OR_FORWARD_PREFIX_RE = re.compile(
     r"^\s*(?:(?:re|aw|sv|antw|odp|ynt|fw|fwd|wg|tr|rv|vb|vs|vl|fs|enc|pd|doorst)"
-    r"\s*(?:\[\d+\])?\s*:\s*)+",
+    r"\s*+(?:\[\d+\]\s*+)?:\s*+)+",
     re.IGNORECASE,
 )
 
@@ -147,11 +147,13 @@ def extract_event_details(text):
     # colon-less times ("1p - 2:30p") since those show up verbatim when users
     # copy an event's date/time straight off the events website. A comma may
     # stand in for the space between month and day ("Mon, Jan,4th").
-    date_pattern = r'(?:[A-Za-z]{3},\s*)?[A-Za-z]{3,9}\.?(?:\s*,\s*|\s+)\d{1,2}(?:st|nd|rd|th)?'
-    time_pattern = r'\d{1,2}(?::\d{2})?\s*(?:[ap]\.?m?\.?)?\s*-\s*\d{1,2}(?::\d{2})?\s*[ap]\.?m?\.?'
+    # Possessive whitespace throughout, so a long run of it can only be
+    # split one way and the search stays linear on a hostile body.
+    date_pattern = r'(?:[A-Za-z]{3},\s*+)?[A-Za-z]{3,9}\.?(?:\s*+,\s*+|\s++)\d{1,2}(?:st|nd|rd|th)?'
+    time_pattern = (
+        r'\d{1,2}(?::\d{2})?(?:\s*+[ap]\.?m?\.?)?\s*+-\s*+\d{1,2}(?::\d{2})?\s*+[ap]\.?m?\.?'
+    )
     pattern = re.compile(
-        # One way to split the whitespace around the comma, so a long run of
-        # it can't make the search slow.
         rf'(?P<date>{date_pattern})\s*+(?:,\s*+)?(?P<time_range>{time_pattern})',
         re.IGNORECASE,
     )

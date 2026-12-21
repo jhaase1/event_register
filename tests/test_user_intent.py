@@ -109,6 +109,9 @@ def test_hostile_bodies_are_read_quickly():
     start = time.perf_counter()
     extract_user_intent(_email("Re: x", ">\n" * 50000))
     extract_user_intent(_email("Hello", "Jan 4" + " " * 100000 + "x"))
+    extract_user_intent(_email("re" + " " * 100000 + "x", ""))
+    extract_user_intent(_email("Hello", "Jan 1 1" + " " * 100000 + "x"))
+    extract_user_intent(_email("Hello", "Jan" + " " * 100000 + "x"))
 
     assert time.perf_counter() - start < 2
 

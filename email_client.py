@@ -9,6 +9,7 @@ from types import SimpleNamespace
 from email.message import EmailMessage
 from email.header import decode_header
 import email
+import email.policy
 import html
 
 from google.auth.transport.requests import Request
@@ -199,7 +200,7 @@ class EmailClient:
                     raw_bytes = base64.urlsafe_b64decode(msg["raw"])
                     email_message = email.message_from_bytes(raw_bytes)
 
-                    subject = self.clean_subject(email_message["Subject"])
+                    subject = self.read_subject(raw_bytes, email_message)
                     message_id = email_message["Message-ID"]
 
                     address_fields = {
@@ -576,6 +577,17 @@ class EmailClient:
             logger.warning(f"Failed to load webmaster config {config_file}: {e}")
 
     @staticmethod
+    def read_subject(raw_bytes, message):
+        """The Subject as text. Read with the modern policy, which decodes raw
+        UTF-8 and encoded words itself; the older parser's 8-bit handling
+        differs between Python versions."""
+        try:
+            modern = email.message_from_bytes(raw_bytes, policy=email.policy.default)
+            return EmailClient.clean_subject(str(modern["Subject"] or ""))
+        except Exception:
+            return EmailClient.clean_subject(message["Subject"])
+
+    @staticmethod
     def clean_subject(raw):
         """A Subject header as plain one-line text: encoded words decoded and
         folding removed (a header value may not contain a line break)."""
@@ -597,7 +609,8 @@ class EmailClient:
             text = "".join(decode(chunk, charset) for chunk, charset in decode_header(raw))
         except Exception:
             text = str(raw)
-        return re.sub(r"[\r\n]+[ \t]*", " ", text).strip()
+        # Capped: subjects are anyone's to write, and patterns read them.
+        return re.sub(r"[\r\n]+[ \t]*", " ", text).strip()[:MAX_HEADER_CHARS]
 
     @staticmethod
     def is_auto_reply(headers):

@@ -160,6 +160,16 @@ class Events:
             )
         """
         )
+        # Threads already told "send a new email", so one that keeps getting
+        # replies (an auto-acknowledger, say) is answered only once.
+        self.cursor.execute(
+            """
+            CREATE TABLE IF NOT EXISTS redirected_threads (
+                thread_id TEXT PRIMARY KEY,
+                redirected_at TIMESTAMP
+            )
+        """
+        )
         self.conn.commit()
 
     def create_spec(self, event_date, time_range):
@@ -606,6 +616,21 @@ class Events:
         (they were handled, deleted, or archived by hand)."""
         cutoff = _to_db_timestamp(datetime.now() - timedelta(days=n_days))
         self.cursor.execute("DELETE FROM email_failures WHERE last_failure < ?", (cutoff,))
+        self.conn.commit()
+
+    def mark_redirected(self, thread_id, when=None):
+        """Records that a thread got the "send a new email" answer. True the
+        first time for a thread, False after that."""
+        self.cursor.execute(
+            "INSERT OR IGNORE INTO redirected_threads (thread_id, redirected_at) VALUES (?, ?)",
+            (thread_id, _to_db_timestamp(when or datetime.now())),
+        )
+        self.conn.commit()
+        return self.cursor.rowcount == 1
+
+    def remove_old_redirects(self, n_days):
+        cutoff = _to_db_timestamp(datetime.now() - timedelta(days=n_days))
+        self.cursor.execute("DELETE FROM redirected_threads WHERE redirected_at < ?", (cutoff,))
         self.conn.commit()
 
     def get_additional_info(self, event_date, time_range, user_tag):

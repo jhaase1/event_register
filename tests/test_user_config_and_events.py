@@ -338,3 +338,15 @@ def test_is_sender_allowed_with_normalize_matches_both_sides(monkeypatch):
 
     assert is_sender_allowed("robinryan@gmail.com", "default") is False
     assert is_sender_allowed("robinryan@gmail.com", "default", normalize=strip_dots) is True
+
+
+def test_mark_redirected_is_true_only_the_first_time(tmp_path):
+    from events import Events
+
+    db = Events(db_name=str(tmp_path / "events.db"))
+    try:
+        assert db.mark_redirected("thread-1") is True
+        assert db.mark_redirected("thread-1") is False
+        assert db.mark_redirected("thread-2") is True
+    finally:
+        db.close()

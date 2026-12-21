@@ -29,6 +29,11 @@ class FakeEvents:
     def clear_email_failures(self, message_id):
         pass
 
+    def mark_redirected(self, thread_id):
+        first = thread_id not in getattr(self, "_redirected", set())
+        self._redirected = getattr(self, "_redirected", set()) | {thread_id}
+        return first
+
     def close(self):
         self.closed = True
 
@@ -400,3 +405,26 @@ def test_sender_check_compares_mailboxes_like_the_copy_check(monkeypatch):
     main.check_for_new_event(headless=True)
 
     assert seen == ["dots-1"]
+
+
+def test_only_one_redirect_per_thread(monkeypatch):
+    emails = [
+        _make_email("ack-1", subject="Re: Event Registration Confirmation: Jan 6 1-2pm"),
+        _make_email("ack-2", subject="Re: Event Registration Confirmation: Jan 6 1-2pm"),
+    ]
+    for e in emails:
+        e.thread_id = "same-thread"
+    fake_client = FakeEmailClient(emails=emails, sender_authorized=True)
+    shared_events = FakeEvents()
+
+    monkeypatch.setattr(main, "EmailClient", lambda: fake_client)
+    monkeypatch.setattr(main, "Events", lambda: shared_events)
+    monkeypatch.setattr(main, "extract_user_tag", lambda *_args, **_kwargs: "default")
+    monkeypatch.setattr(main, "validate_user_tag", lambda user_tag: user_tag)
+    monkeypatch.setattr(main, "is_sender_allowed", lambda *_args, **_kwargs: True)
+    monkeypatch.setattr(main, "extract_user_intent", lambda _email: ("redirect", None))
+
+    main.check_for_new_event(headless=True)
+
+    assert fake_client.replied_ids == ["ack-1"]
+    assert fake_client.archived_ids == ["ack-1", "ack-2"]

@@ -524,6 +524,7 @@ def register_for_next_event(headless=True):
     logger.info("Removing old events from the database.")
     events.remove_old_events(n_days=cleanup_days)
     events.remove_old_email_failures(n_days=EMAIL_FAILURE_RETENTION_DAYS)
+    events.remove_old_redirects(n_days=EMAIL_FAILURE_RETENTION_DAYS)
     events.close()
 
 
@@ -1384,10 +1385,20 @@ def check_for_new_event(headless=True, pending_open=None):
                 elif action == "redirect":
                     # Replies and forwards are never acted on. Answer only their
                     # sender, so the people copied on the thread don't get another email.
-                    logger.info("Reply or forward; asking the sender for a new email.")
-                    email_client.reply_to_email(
-                        email, REDIRECT_TEXT, user_tag=user_tag, reply_all=False
-                    )
+                    # Once per thread: a sender that keeps replying without
+                    # quoting or marking itself automatic must not loop.
+                    try:
+                        first_in_thread = events.mark_redirected(email.thread_id)
+                    except Exception:
+                        logger.exception("Could not record the redirect; sending it anyway.")
+                        first_in_thread = True
+                    if first_in_thread:
+                        logger.info("Reply or forward; asking the sender for a new email.")
+                        email_client.reply_to_email(
+                            email, REDIRECT_TEXT, user_tag=user_tag, reply_all=False
+                        )
+                    else:
+                        logger.info("Thread already told to send a new email; archiving.")
 
                 elif action is None:
                     logger.info("Could not determine the action from the email.")

@@ -577,3 +577,14 @@ def test_unparseable_email_is_archived_and_reported(monkeypatch):
     assert client.read_new_emails() == []
     assert handled == [("read", "bad-1"), ("archived", "bad-1")]
     assert notices == ["Email could not be read"]
+
+
+def test_raw_utf8_subject_reads_with_the_modern_policy():
+    raw = b"Subject: Caf\xc3\xa9 Dec 3\nFrom: a@b.com\n\nx"
+    message = email_lib.message_from_bytes(raw)
+
+    assert email_client.EmailClient.read_subject(raw, message) == "Caf\u00e9 Dec 3"
+
+
+def test_subject_is_capped():
+    assert len(email_client.EmailClient.clean_subject("x" * 50000)) == email_client.MAX_HEADER_CHARS
