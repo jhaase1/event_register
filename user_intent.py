@@ -25,7 +25,8 @@ REPLY_OR_FORWARD_PREFIX_RE = re.compile(
 
 # Where forwarded text starts, for forwards whose prefix isn't known.
 FORWARD_MARKER_RE = re.compile(
-    r"^(?:>\s*)*(?:-{2,}\s*(?:Forwarded message|Original Message)\s*-{2,}"
+    # [ \t], not \s: a match must not run on across lines of bare ">".
+    r"^(?:>[ \t]*)*(?:-{2,}[ \t]*(?:Forwarded message|Original Message)[ \t]*-{2,}"
     r"|Begin forwarded message:)",
     re.MULTILINE | re.IGNORECASE,
 )
@@ -149,7 +150,9 @@ def extract_event_details(text):
     date_pattern = r'(?:[A-Za-z]{3},\s*)?[A-Za-z]{3,9}\.?(?:\s*,\s*|\s+)\d{1,2}(?:st|nd|rd|th)?'
     time_pattern = r'\d{1,2}(?::\d{2})?\s*(?:[ap]\.?m?\.?)?\s*-\s*\d{1,2}(?::\d{2})?\s*[ap]\.?m?\.?'
     pattern = re.compile(
-        rf'(?P<date>{date_pattern})\s*,?\s*(?P<time_range>{time_pattern})',
+        # One way to split the whitespace around the comma, so a long run of
+        # it can't make the search slow.
+        rf'(?P<date>{date_pattern})\s*+(?:,\s*+)?(?P<time_range>{time_pattern})',
         re.IGNORECASE,
     )
     match = pattern.search(text)

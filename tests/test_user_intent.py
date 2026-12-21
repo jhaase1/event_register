@@ -101,3 +101,18 @@ def test_auto_reply_flag_is_ignored():
 ])
 def test_auto_reply_subjects_are_ignored(subject):
     assert extract_user_intent(_email(subject, "Back Monday.")) == ("ignore", None)
+
+
+def test_hostile_bodies_are_read_quickly():
+    import time
+
+    start = time.perf_counter()
+    extract_user_intent(_email("Re: x", ">\n" * 50000))
+    extract_user_intent(_email("Hello", "Jan 4" + " " * 100000 + "x"))
+
+    assert time.perf_counter() - start < 2
+
+
+def test_comma_and_spaces_between_date_and_time_still_match():
+    assert extract_user_intent(_email("Jan 4 ,  9:30a - 11a", "")) == ("add", ("Jan 4", "9:30a - 11a"))
+    assert extract_user_intent(_email("Jan 4,9:30a - 11a", "")) == ("add", ("Jan 4", "9:30a - 11a"))
