@@ -1386,7 +1386,8 @@ def check_for_new_event(headless=True, pending_open=None):
                     email_client.reply_to_email(
                         email,
                         "I only act on new emails, not replies. To change a registration, "
-                        "send me a new email (not a reply) with the date and time.",
+                        "send me a new email (not a reply, and without \"Re:\" at the start "
+                        "of the subject) with the date and time.",
                         user_tag=user_tag,
                         reply_all=False,
                     )

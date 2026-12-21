@@ -27,7 +27,7 @@ class _FakeGmail:
         return {"id": "sent"}
 
 
-def _reply(monkeypatch, original, user_tag="default", scheduler=SCHEDULER, allowed=ALLOWED):
+def _reply(monkeypatch, original, user_tag="default", scheduler=SCHEDULER, allowed=ALLOWED, contacts=None):
     service = _FakeGmail()
     monkeypatch.setattr(email_client, "build", lambda *_a, **_k: service)
     monkeypatch.setattr(
@@ -38,6 +38,11 @@ def _reply(monkeypatch, original, user_tag="default", scheduler=SCHEDULER, allow
     client = email_client.EmailClient.__new__(email_client.EmailClient)
     client.creds = object()
     client.user = scheduler
+    # The contacts check: by default the same people as the user's config.
+    in_contacts = allowed if contacts is None else contacts
+    client.is_sender_authorized = lambda address: email_client.EmailClient._mailbox(address) in {
+        email_client.EmailClient._mailbox(a) for a in in_contacts
+    }
     client.reply_to_email(original, "hello", user_tag=user_tag)
     raw = base64.urlsafe_b64decode(service.sent["raw"])
     return email_lib.message_from_bytes(raw, policy=policy.default)
@@ -461,3 +466,38 @@ def test_marked_blockquotes_are_quoted_history():
     assert to_text(
         '<p>ok</p><blockquote style="border-left: 1px solid #ccc">old</blockquote>'
     ) == "ok\n\n> old"
+
+
+def test_co_recipient_without_the_contacts_label_is_not_copied(monkeypatch):
+    sent = _reply(monkeypatch, _original(
+        From=["john@example.com"], To=[SCHEDULER, "robin@example.com"],
+    ), contacts=set())
+
+    assert sent["Cc"] is None
+    assert "I didn't copy 1 person" in _text(sent)
+
+
+def test_multipart_without_boundary_does_not_crash():
+    message = email_lib.message_from_string(
+        "Content-Type: multipart/mixed\n\nhello Jan 6 1-2pm"
+    )
+
+    assert isinstance(email_client.EmailClient.text_body(message), str)
+
+
+def test_quoted_display_name_holding_the_same_address_is_fine():
+    assert email_client.EmailClient.extract_email_address(
+        '"John Smith <john@x.com>" <john@x.com>'
+    ) == ["john@x.com"]
+
+
+def test_hostile_inputs_parse_quickly():
+    import time
+
+    start = time.perf_counter()
+    email_client.html_to_text("<span>x" * 40000)
+    email_client.EmailClient.extract_email_address("(" * 20000 + ")" * 20000 + " a@b.com")
+    from user_intent import _strip_quoted_reply_text
+    _strip_quoted_reply_text("On " + "@" * 50000, outlook=True)
+
+    assert time.perf_counter() - start < 5

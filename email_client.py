@@ -37,15 +37,30 @@ class _HTMLText(HTMLParser):
     def __init__(self):
         super().__init__(convert_charrefs=True)
         self.chunks = []
-        self.stack = []  # (tag, skipping, quoting) for open elements
+        # Open elements as (tag, skipping, quoting), with counts kept as they
+        # change so no call scans the stack: hostile input can nest deeply.
+        self.stack = []
+        self.open_tags = {}
+        self.skip_depth = 0
 
-    def _skipping(self):
-        return any(skipping for _tag, skipping, _quoting in self.stack)
+    def _push(self, entry):
+        self.stack.append(entry)
+        self.open_tags[entry[0]] = self.open_tags.get(entry[0], 0) + 1
+        self.skip_depth += entry[1]
+
+    def _pop(self):
+        tag, skipping, quoting = self.stack.pop()
+        self.open_tags[tag] -= 1
+        self.skip_depth -= skipping
+        if quoting:
+            self.chunks.append("\n" + self.QUOTE_END + "\n")
+        return tag
 
     def handle_starttag(self, tag, attrs):
         if tag == "body":
             # HTML lets <head> go unclosed: nothing in it reaches the body.
-            self.stack = [e for e in self.stack if e[0] not in self.SKIP]
+            while any(self.open_tags.get(t) for t in self.SKIP):
+                self._pop()
         if tag == "hr":
             # Outlook's reply separator; matches the text "____" marker.
             self.chunks.append("\n________________________________\n")
@@ -72,23 +87,20 @@ class _HTMLText(HTMLParser):
         )
         if quoting:
             self.chunks.append("\n" + self.QUOTE_START + "\n")
-        self.stack.append((tag, tag in self.SKIP, quoting))
+        self._push((tag, tag in self.SKIP, quoting))
 
     def handle_endtag(self, tag):
         if tag in self.BLOCKS:
             self.chunks.append("\n")
         if tag in self.CELLS:
             self.chunks.append(" ")
-        for i in range(len(self.stack) - 1, -1, -1):
-            if self.stack[i][0] == tag:
-                for _tag, _skipping, quoting in self.stack[i:]:
-                    if quoting:
-                        self.chunks.append("\n" + self.QUOTE_END + "\n")
-                del self.stack[i:]
-                break
+        if self.open_tags.get(tag):
+            # Each element is popped once, so this is linear overall.
+            while self._pop() != tag:
+                pass
 
     def handle_data(self, data):
-        if not self._skipping():
+        if not self.skip_depth:
             self.chunks.append(data)
 
     def text(self):
@@ -108,12 +120,16 @@ class _HTMLText(HTMLParser):
 def html_to_text(markup):
     parser = _HTMLText()
     try:
-        parser.feed(markup)
+        parser.feed(markup[:MAX_BODY_BYTES])
         parser.close()
     except Exception:
         return re.sub(r"<[^>]+>", " ", markup)
     return parser.text()
 
+
+# Every unread email is parsed before any sender check, so cap what is read.
+MAX_BODY_BYTES = 200_000
+MAX_HEADER_CHARS = 10_000
 
 EMAIL_CAPTURE_PATTERN = re.compile(r"^(.*?)?(?:<(.+@.+)>)?$")
 
@@ -254,38 +270,47 @@ class EmailClient:
                     msgs.append(msg)
                     continue
 
-                msg_str = base64.urlsafe_b64decode(msg["raw"]).decode("utf-8")
-                email_message = email.message_from_string(msg_str)
+                try:
+                    raw_bytes = base64.urlsafe_b64decode(msg["raw"])
+                    email_message = email.message_from_bytes(raw_bytes)
 
-                subject = self.clean_subject(email_message["Subject"])
-                message_id = email_message["Message-ID"]
+                    subject = self.clean_subject(email_message["Subject"])
+                    message_id = email_message["Message-ID"]
 
-                address_fields = {
-                    field: self.extract_email_address(
-                        email_message.get(field, "")
-                    ) for field in ["To", "From", "Cc"]
-                }
+                    address_fields = {
+                        field: self.extract_email_address(
+                            email_message.get(field, "")
+                        ) for field in ["To", "From", "Cc"]
+                    }
                 
-                body = self.text_body(email_message)
+                    body = self.text_body(email_message)
 
-                id = msg["id"]
-                thread_id = msg["threadId"]
+                    id = msg["id"]
+                    thread_id = msg["threadId"]
 
-                msg_namespace = SimpleNamespace(
-                    **address_fields,
-                    subject=subject,
-                    body=body,
-                    id=id,
-                    thread_id=thread_id,
-                    message_id=message_id,
-                    in_reply_to=email_message.get("In-Reply-To") or email_message.get("References"),
-                    # Gmail adds its own Delivered-To on top: the address that
-                    # actually received this, plus tag included.
-                    delivered_to=self.extract_email_address(
-                        (email_message.get_all("Delivered-To") or [])[:1]
-                    ),
-                    auto_reply=self.is_auto_reply(email_message),
-                )
+                    msg_namespace = SimpleNamespace(
+                        **address_fields,
+                        subject=subject,
+                        body=body,
+                        id=id,
+                        thread_id=thread_id,
+                        message_id=message_id,
+                        in_reply_to=email_message.get("In-Reply-To") or email_message.get("References"),
+                        # Gmail adds its own Delivered-To on top: the address that
+                        # actually received this, plus tag included.
+                        delivered_to=self.extract_email_address(
+                            (email_message.get_all("Delivered-To") or [])[:1]
+                        ),
+                        auto_reply=self.is_auto_reply(email_message),
+                    )
+                except Exception:
+                    # One unreadable email (sent by anyone, before any sender
+                    # check) must not stop the others on every run: set it aside.
+                    logger.exception(f"Could not parse email {message['id']}; archiving it.")
+                    unreadable = SimpleNamespace(id=message["id"])
+                    self.mark_email_as_read(unreadable)
+                    self.archive_email(unreadable)
+                    continue
                 msgs.append(msg_namespace)
 
             logger.info(f"Found {len(msgs)} new emails.")
@@ -364,18 +389,19 @@ class EmailClient:
             return cls._mailbox(f"{local.split('+')[0]}@{domain}")
         return untagged(address) == untagged(me)
 
-    @classmethod
-    def _reply_recipients(cls, email, me, user_tag, reply_all=True):
+    def _reply_recipients(self, email, me, user_tag, reply_all=True):
         """Reply-all recipients as (to, cc, left_off): the sender, the others on
         the email, and the others who were not copied.
 
         Every address of the scheduler itself is dropped, in any spelling that
         reaches its mailbox, so one user's tag is never shown to the other people
         on a reply. Only the sender is checked before an email is acted on, so
-        anyone else is copied only if they're authorized for this user too:
+        anyone else is copied only if they pass the same two checks a sender
+        does (the contacts label and this user's authorized senders):
         otherwise a spoofed sender could Cc an outsider and get the user's
         schedule back.
         """
+        cls = type(self)
         seen = set()
         left_off = []
 
@@ -387,7 +413,9 @@ class EmailClient:
                     continue
                 seen.add(mailbox)
                 if check_allowed and not (
-                    user_tag and is_sender_allowed(address, user_tag, normalize=cls._mailbox)
+                    user_tag
+                    and is_sender_allowed(address, user_tag, normalize=cls._mailbox)
+                    and self.is_sender_authorized(address)
                 ):
                     logger.warning(f"Not copying {address} on the reply: not authorized for '{user_tag}'.")
                     left_off.append(address)
@@ -676,18 +704,28 @@ class EmailClient:
         names none or is ambiguous. Ambiguous entries are dropped, never
         guessed at: the sender's address is what gets authorized."""
         # Comments ("(...)") are not part of the address and can hide one.
-        previous = None
-        while previous != entry:
-            previous, entry = entry, re.sub(r"\([^()]*\)", " ", entry)
+        # One pass with a depth counter: nested comments can't make it slow.
+        kept, depth = [], 0
+        for char in entry[:MAX_HEADER_CHARS]:
+            if char == "(":
+                depth += 1
+            elif char == ")" and depth:
+                depth -= 1
+            elif not depth:
+                kept.append(char)
+        # A quoted display name may hold anything, brackets included.
+        entry = re.sub(r'"[^"]*"', " ", "".join(kept))
         brackets = re.findall(r"<([^<>]*)>", entry)
-        outside = re.sub(r'"[^"]*"', " ", re.sub(r"<[^<>]*>", " ", entry))
+        outside = re.sub(r"<[^<>]*>", " ", entry)
         outside_tokens = [
             t.strip(",;") for t in outside.split()
             if re.fullmatch(r"[^\s@<>\"]+@[^\s@<>\"]+\.[^\s@<>\"]+", t.strip(",;"))
         ]
         if brackets:
             address = brackets[-1].strip()
-            if len(brackets) > 1 or not re.fullmatch(r"[^\s@<>\"]+@[^\s@<>\"]+", address):
+            if any(b.strip().lower() != address.lower() for b in brackets):
+                return None
+            if not re.fullmatch(r"[^\s@<>\"]+@[^\s@<>\"]+", address):
                 return None
             # Any other address outside the brackets makes it ambiguous.
             if any(t.lower() != address.lower() for t in outside_tokens):
@@ -721,7 +759,7 @@ class EmailClient:
         for value in values:
             if not value:
                 continue
-            for part in EmailClient._split_address_header(str(value)):
+            for part in EmailClient._split_address_header(str(value)[:MAX_HEADER_CHARS]):
                 address = EmailClient._entry_address(part)
                 if address and address.lower() not in (a.lower() for a in result):
                     result.append(address)
@@ -731,15 +769,15 @@ class EmailClient:
     def _body_parts(message):
         """The message's own body parts: not attachments, and nothing inside
         an attached email (an Outlook forward-as-attachment, say)."""
-        if message.get_content_maintype() == "multipart":
-            parts = []
-            for part in message.get_payload() or []:
-                parts += EmailClient._body_parts(part)
-            return parts
         if message.get_content_type() == "message/rfc822":
             return []
         if (message.get_content_disposition() or "").lower() == "attachment":
             return []
+        if message.is_multipart():
+            parts = []
+            for part in message.get_payload():
+                parts += EmailClient._body_parts(part)
+            return parts
         return [message]
 
     @staticmethod
@@ -754,6 +792,7 @@ class EmailClient:
                 payload = part.get_payload(decode=True)
                 if payload is None:
                     continue
+                payload = payload[:MAX_BODY_BYTES]
                 charset = part.get_content_charset() or "utf-8"
                 try:
                     text = payload.decode(charset, errors="replace")

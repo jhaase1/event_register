@@ -1,8 +1,12 @@
 import re
+from types import SimpleNamespace
+
 from logging_config import get_logger
 
 logger = get_logger(__name__)
 logger.setLevel("DEBUG")
+
+MAX_TEXT_CHARS = 50_000
 
 # "Re:", "AW:", "SV:", "RE[2]:" and the like, possibly stacked. Not short
 # prefixes like "R:" or "Res:" that also start ordinary subjects; replies
@@ -11,8 +15,6 @@ REPLY_PREFIX_RE = re.compile(
     r"^\s*(?:(?:re|aw|sv|antw|odp|ynt)\s*(?:\[\d+\])?\s*:\s*)+",
     re.IGNORECASE,
 )
-# The bot's own subjects ("Event Registration Confirmation: ...", ...).
-BOT_SUBJECT_RE = re.compile(r"^\s*Event Registration\b", re.IGNORECASE)
 # Forwards carry a new request in the forwarded text, even when the mail
 # client kept the original's In-Reply-To header.
 FORWARD_PREFIX_RE = re.compile(r"^\s*(?:fw|fwd|wg|tr)\s*:", re.IGNORECASE)
@@ -31,7 +33,9 @@ AUTO_REPLY_SUBJECT_RE = re.compile(
 # Gmail's "On ... wrote:". It may wrap onto a second line, but only an
 # attribution line (one with an address or a year) starts a wrapped one.
 GMAIL_QUOTE_RE = re.compile(
-    r"^On\b[^\n]*\bwrote:[ \t]*$|^On\b[^\n]*(?:@|\b\d{4}\b)[^\n]*\n[^\n]*\bwrote:[ \t]*$",
+    r"^On\b[^\n]*\bwrote:[ \t]*$"
+    # Lookahead plus a possessive match: a long hostile line can't backtrack.
+    r"|^On\b(?=[^\n]*(?:@|\b\d{4}\b))[^\n]*+\n[^\n]*\bwrote:[ \t]*$",
     re.MULTILINE,
 )
 # In replies only: Outlook quotes without '>' after one of these.
@@ -47,6 +51,18 @@ FORWARD_START_RES = [
     re.compile(r"^-{2,}\s*Forwarded message\s*-{2,}", re.MULTILINE | re.IGNORECASE),
     re.compile(r"^Begin forwarded message:", re.MULTILINE | re.IGNORECASE),
 ]
+
+# A plain acknowledgement, the only kind of reply archived without an answer
+# ("Thanks!", "Sounds good, see you there"). Anything else might be a request
+# ("I can't make it anymore") and gets the "send a new email" answer.
+ACK_RE = re.compile(
+    r"\b(?:thanks|thank\s+you|thx|ty|great|sounds\s+good|ok|okay|perfect|awesome|got\s+it"
+    r"|cool|see\s+you|yes|yep|noted|will\s+do|looking\s+forward|appreciate\w*|wonderful"
+    r"|excellent|nice|good|fantastic|cheers|danke|merci|gracias|grazie|tack|takk|obrigad[oa])\b"
+    r"|\U0001F44D",
+    re.IGNORECASE,
+)
+MAX_ACK_CHARS = 200
 
 # Words that suggest a reply was meant as a request.
 # Generous on purpose: the only effect is a "send a new email" answer to the
@@ -96,17 +112,14 @@ def _strip_quoted_reply_text(body, outlook=False, forward=False):
 
 
 def is_reply(email):
-    """A reply answers another email (In-Reply-To or References). A reply
-    prefix alone only counts on one of the bot's own subjects: a new email
-    titled "Re: Jan 6 1-2pm" may mean "regarding"."""
+    """A reply answers another email: a reply prefix ("Re:") or an
+    In-Reply-To/References header. Some clients drop the header, and many of
+    the bot's answers keep the request's own subject, so the prefix alone
+    counts. Forwards are not replies."""
     subject = email.subject or ""
     if FORWARD_PREFIX_RE.match(subject):
         return False
-    if getattr(email, "in_reply_to", None):
-        return True
-    return bool(REPLY_PREFIX_RE.match(subject)) and BOT_SUBJECT_RE.match(
-        REPLY_PREFIX_RE.sub("", subject)
-    ) is not None
+    return bool(REPLY_PREFIX_RE.match(subject) or getattr(email, "in_reply_to", None))
 
 
 def extract_user_intent(email, assumed_action="add"):
@@ -132,6 +145,8 @@ def extract_user_intent(email, assumed_action="add"):
     logger.debug(f"Email body: {email.body}")
 
     subject = email.subject or ""
+    # Cap what the patterns below read: the body is anyone's to write.
+    email = SimpleNamespace(**{**vars(email), "body": (email.body or "")[:MAX_TEXT_CHARS]})
 
     # Never act on or answer machine-sent mail: an out-of-office reply to the
     # bot's "Cancellation" email would otherwise cancel again, and loop.
@@ -144,13 +159,21 @@ def extract_user_intent(email, assumed_action="add"):
     if is_reply(email):
         new_text = _strip_quoted_reply_text(email.body, outlook=True)
         logger.debug(f"Reply text: {new_text}")
-        # An empty text body is usually an HTML-only email we can't read:
-        # answer it rather than drop what may be a request.
-        if not new_text or REQUEST_WORD_RE.search(new_text) or extract_event_details(new_text):
-            logger.info("Reply may be a request; asking for a new email.")
-            return "redirect", None
-        logger.info("Reply without a request ignored.")
-        return "ignore", None
+        # Only a short, plain acknowledgement is archived quietly. Anything
+        # else, including an empty body we couldn't read, may be a request:
+        # answer it rather than leave the sender thinking it's handled.
+        is_ack = (
+            new_text
+            and len(new_text) <= MAX_ACK_CHARS
+            and ACK_RE.search(new_text)
+            and not REQUEST_WORD_RE.search(new_text)
+            and not extract_event_details(new_text)
+        )
+        if is_ack:
+            logger.info("Reply is an acknowledgement; archiving without answering.")
+            return "ignore", None
+        logger.info("Reply may be a request; asking for a new email.")
+        return "redirect", None
 
     if FORWARD_PREFIX_RE.match(subject):
         return _forward_intent(subject, email.body, assumed_action)

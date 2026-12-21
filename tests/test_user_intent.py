@@ -40,13 +40,25 @@ def test_new_email_without_event_is_not_understood():
 
 # Replies never act: they're asked for a new email, or ignored.
 
-def test_reply_without_a_request_is_ignored():
+def test_reply_that_isnt_a_plain_thanks_is_answered_not_dropped():
     email = _reply(
         "Re: Event Registration Confirmation: TUE, MARCH 17 1:30 - 4:00pm",
         "I don't think so. I checked my mail but didn't find it.\n\n"
         "On Sun, Mar 22, 2026 at 5:26 PM John Haase <x@y.com> wrote:\n"
         "> THU, APRIL 2 10:00am - 12:00pm",
     )
+
+    assert extract_user_intent(email) == ("redirect", None)
+
+
+def test_cant_make_it_reply_is_answered():
+    email = _reply("Re: " + CONFIRMATION, "I can't make it anymore, sorry")
+
+    assert extract_user_intent(email) == ("redirect", None)
+
+
+def test_thanks_with_signature_is_ignored():
+    email = _reply("Re: " + CONFIRMATION, "Thanks!\n\nRobin J Ryan\nSent from my iPhone")
 
     assert extract_user_intent(email) == ("ignore", None)
 
@@ -271,10 +283,11 @@ def test_html_forward_reads_event_from_quoted_lines():
     assert extract_user_intent(_email("Fwd: open gym", body)) == ("add", ("Jan 6", "1-2pm"))
 
 
-def test_re_meaning_regarding_on_a_new_email_is_acted_on():
-    email = _email("RE: Jan 6 1-2pm", "register please")
-
-    assert extract_user_intent(email) == ("add", ("Jan 6", "1-2pm"))
+def test_re_prefix_without_reply_header_is_still_a_reply():
+    # Some clients drop In-Reply-To, and many bot answers keep the request's
+    # own subject: a "Re: report" / "Thanks!" must not send another report.
+    assert extract_user_intent(_reply("Re: report", "Thanks!")) == ("ignore", None)
+    assert extract_user_intent(_email("RE: Jan 6 1-2pm", "register please")) == ("redirect", None)
 
 
 def test_indented_text_in_a_new_html_email_is_not_quoted_history():
