@@ -191,6 +191,8 @@ class EmailClient:
                     id=id,
                     thread_id=thread_id,
                     message_id=message_id,
+                    in_reply_to=email_message.get("In-Reply-To"),
+                    auto_reply=self.is_auto_reply(email_message),
                 )
                 msgs.append(msg_namespace)
 
@@ -301,8 +303,15 @@ class EmailClient:
                 kept.append(address)
             return kept
 
-        to = keep(email.From, check_allowed=False)
-        others = list(getattr(email, "To", None) or []) + list(getattr(email, "Cc", None) or [])
+        # Only the first From address is the one checked before acting on an
+        # email; any other one is treated like a co-recipient.
+        senders = list(email.From or [])
+        to = keep(senders[:1], check_allowed=False)
+        others = (
+            senders[1:]
+            + list(getattr(email, "To", None) or [])
+            + list(getattr(email, "Cc", None) or [])
+        )
         cc = keep(others, check_allowed=True)
         if not to:
             return cc, [], left_off
@@ -497,6 +506,18 @@ class EmailClient:
                 logger.debug(f"No webmaster config found at {config_file}.")
         except Exception as e:
             logger.warning(f"Failed to load webmaster config {config_file}: {e}")
+
+    @staticmethod
+    def is_auto_reply(headers):
+        """True for machine-sent mail (out-of-office, vacation responders, lists),
+        which must never be acted on or answered: the answer could loop."""
+        auto_submitted = str(headers.get("Auto-Submitted", "") or "").strip().lower()
+        if auto_submitted and auto_submitted != "no":
+            return True
+        if headers.get("X-Autoreply") or headers.get("X-Autorespond"):
+            return True
+        precedence = str(headers.get("Precedence", "") or "").strip().lower()
+        return precedence in ("auto_reply", "bulk", "list", "junk")
 
     @staticmethod
     def extract_email_address(emails):

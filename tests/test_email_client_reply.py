@@ -218,3 +218,22 @@ def test_display_name_that_looks_like_an_address_is_not_a_recipient():
     )
 
     assert parsed == ["robin.personal@other.com", "bob@x.com"]
+
+
+def test_only_first_from_address_skips_the_authorization_check(monkeypatch):
+    sent = _reply(monkeypatch, _original(
+        From=["john@example.com", "outsider@evil.com"], To=[SCHEDULER, "robin@example.com"],
+    ))
+
+    assert sent["To"] == "john@example.com"
+    assert sent["Cc"] == "robin@example.com"
+
+
+def test_auto_reply_headers_are_detected():
+    is_auto = email_client.EmailClient.is_auto_reply
+
+    assert is_auto({"Auto-Submitted": "auto-replied"})
+    assert is_auto({"X-Autoreply": "yes"})
+    assert is_auto({"Precedence": "bulk"})
+    assert not is_auto({"Auto-Submitted": "no"})
+    assert not is_auto({})
