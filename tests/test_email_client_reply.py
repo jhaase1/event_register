@@ -279,3 +279,27 @@ def test_replies_tell_auto_responders_not_to_answer(monkeypatch):
     sent = _reply(monkeypatch, _original(From=["john@example.com"]))
 
     assert sent["Auto-Submitted"] == "auto-replied"
+
+
+def test_malformed_entry_next_to_a_normal_one_keeps_both():
+    extract = email_client.EmailClient.extract_email_address
+
+    assert extract("Sched sched+bob@gmail.com, Robin <robin@x.com>") == [
+        "sched+bob@gmail.com", "robin@x.com",
+    ]
+
+
+def test_unquoted_address_like_display_name_is_not_the_sender():
+    extract = email_client.EmailClient.extract_email_address
+
+    assert extract("robin@x.com <attacker@evil.com>") == ["attacker@evil.com"]
+
+
+def test_quoted_comma_in_display_name_does_not_split_the_entry():
+    extract = email_client.EmailClient.extract_email_address
+
+    assert extract('"Haase, John" <j@x.com>, r@y.com') == ["j@x.com", "r@y.com"]
+
+
+def test_auto_generated_mail_from_a_users_automation_is_not_an_auto_reply():
+    assert not email_client.EmailClient.is_auto_reply({"Auto-Submitted": "auto-generated"})

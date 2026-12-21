@@ -7,7 +7,6 @@ import json
 import sys
 from types import SimpleNamespace
 from email.message import EmailMessage
-from email.utils import getaddresses
 import email
 import html
 
@@ -519,8 +518,10 @@ class EmailClient:
     def is_auto_reply(headers):
         """True for machine-sent mail (out-of-office, vacation responders),
         which must never be acted on or answered: the answer could loop."""
+        # Only "auto-replied": "auto-generated" also marks a user's own
+        # automations (a script or mail rule sending a request).
         auto_submitted = str(headers.get("Auto-Submitted", "") or "").strip().lower()
-        if auto_submitted and auto_submitted != "no":
+        if auto_submitted.startswith("auto-replied"):
             return True
         if headers.get("X-Autoreply") or headers.get("X-Autorespond"):
             return True
@@ -529,35 +530,60 @@ class EmailClient:
         return precedence == "auto_reply"
 
     @staticmethod
+    def _split_address_header(value):
+        """Splits an address header into entries at commas outside quotes and
+        angle brackets. With unbalanced quotes, quotes are not honored."""
+        for honor_quotes in (True, False):
+            parts, current, in_quote, in_angle = [], [], False, False
+            for char in value:
+                if char == '"' and honor_quotes and not in_angle:
+                    in_quote = not in_quote
+                elif char == "<" and not in_quote:
+                    in_angle = True
+                elif char == ">" and not in_quote:
+                    in_angle = False
+                if char == "," and not in_quote and not in_angle:
+                    parts.append("".join(current))
+                    current = []
+                else:
+                    current.append(char)
+            parts.append("".join(current))
+            if not in_quote:
+                return parts
+        return parts
+
+    @staticmethod
     def extract_email_address(emails):
         """Extracts the email addresses from address headers.
 
-        Only the address part of each entry is kept: text in a display name,
-        even one that looks like an address, is never taken as a recipient.
+        Each entry's address is the one in angle brackets when there is one,
+        so a display name is never taken as an address, even one that looks
+        like one ('"robin@x.com" <attacker@evil.com>' is attacker@evil.com).
+        Entries without brackets ("john@x.com", a malformed "John john@x.com")
+        give the address found in them. Parsed here rather than with
+        email.utils, whose handling of malformed headers differs between
+        Python versions.
 
         Args:
             emails: A header string, or a list of header strings or addresses
 
         Returns:
-            list: List of extracted email addresses
+            list: List of extracted email addresses, without duplicates
         """
         if emails is None:
             return []
         values = emails if isinstance(emails, list) else [emails]
+        address_re = r"[\w.+'-]+@[\w-]+(?:\.[\w-]+)+"
         result = []
         for value in values:
             if not value:
                 continue
-            value = str(value)
-            parsed = [
-                address.strip() for _name, address in getaddresses([value])
-                if re.fullmatch(r"[^\s@<>]+@[^\s@<>]+", address.strip())
-            ]
-            # A header the parser can't read (a bare "John john@x.com", stray
-            # quotes) comes back whole or empty: pick the addresses out of it.
-            for address in parsed or re.findall(r"[\w.+-]+@[\w.-]+\b", value):
-                if address.lower() not in (a.lower() for a in result):
-                    result.append(address)
+            for part in EmailClient._split_address_header(str(value)):
+                bracketed = re.findall(rf"<\s*({address_re})\s*>", part)
+                found = bracketed[-1:] if bracketed else re.findall(address_re, part)[:1]
+                for address in found:
+                    if address.lower() not in (a.lower() for a in result):
+                        result.append(address)
         return result
 
 
