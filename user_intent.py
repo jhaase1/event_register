@@ -48,10 +48,14 @@ FORWARD_START_RES = [
 
 # Words that suggest a reply was meant as a request.
 # Generous on purpose: the only effect is a "send a new email" answer to the
-# reply's sender.
+# reply's sender, and missing a request leaves them thinking it's handled.
+# Includes a date with no time range ("Jan 6 at 1pm", "1/6").
 REQUEST_WORD_RE = re.compile(
     r"\b(?:cancel\w*|remove|unregister|register|report|add|book|stop|drop|sign\w*"
-    r"|unsubscribe|waitlist|wait\s*list|instead|switch|change|move)\b",
+    r"|unsubscribe|waitlist|wait\s*list|instead|switch|change|move|too|also|as\s+well"
+    r"|please|can\s+you|could\s+you|would\s+you)\b"
+    r"|\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+\d{1,2}(?:st|nd|rd|th)?\b"
+    r"|\b\d{1,2}/\d{1,2}\b",
     re.IGNORECASE,
 )
 
@@ -65,9 +69,15 @@ def _quote_start(body, outlook=False, forward=False):
 
 
 def _forwarded_text(body):
-    """The forwarded part of a forward's body (empty if none is marked)."""
+    """The forwarded part of a forward's body: its '>'-quoted lines (as an
+    HTML forward's are) and everything after a forward marker."""
     body = (body or "").replace("\r\n", "\n").replace("\r", "\n")
-    return body[_quote_start(body, forward=True):]
+    start = _quote_start(body, forward=True)
+    quoted = [
+        re.sub(r"^(?:\s*>)+\s?", "", line)
+        for line in body[:start].splitlines() if line.lstrip().startswith(">")
+    ]
+    return "\n".join(quoted + [body[start:]])
 
 
 def _strip_quoted_reply_text(body, outlook=False, forward=False):

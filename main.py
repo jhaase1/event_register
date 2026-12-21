@@ -1099,6 +1099,15 @@ def check_for_new_event(headless=True, pending_open=None):
             failed = False
             deferred = False  # a report, sent (and its count cleared) later
             try:
+                # A From that doesn't name exactly one address (ambiguous, so
+                # dropped by the parser) can't be authorized: archive it quietly
+                # rather than fail and retry it.
+                if len(email.From or []) != 1:
+                    logger.warning(f"SECURITY: From does not name exactly one address: {email.From}")
+                    email_client.mark_email_as_read(email)
+                    email_client.archive_email(email)
+                    continue
+
                 # LAYER 1: Global authorization - sender must be in Google Contacts
                 # This is a first-pass filter to reject unknown senders before any processing
                 if email_client.is_sender_authorized(email.From):

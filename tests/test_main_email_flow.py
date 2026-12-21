@@ -330,3 +330,19 @@ def test_reply_that_may_be_a_request_answers_only_its_sender(monkeypatch):
     assert fake_client.reply_all_flags == [False]
     assert fake_client.notifications == []
     assert fake_client.archived_ids == ["redirect-1"]
+
+
+def test_from_without_exactly_one_address_is_archived_quietly(monkeypatch):
+    email = _make_email("no-from-1")
+    email.From = []
+    fake_client = FakeEmailClient(emails=[email], sender_authorized=True)
+
+    monkeypatch.setattr(main, "EmailClient", lambda: fake_client)
+    monkeypatch.setattr(main, "Events", FakeEvents)
+
+    main.check_for_new_event(headless=True)
+
+    assert fake_client.replied_ids == []
+    assert fake_client.notifications == []
+    assert fake_client.marked_read_ids == ["no-from-1"]
+    assert fake_client.archived_ids == ["no-from-1"]

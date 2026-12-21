@@ -23,46 +23,74 @@ from html.parser import HTMLParser
 from user_config import is_sender_allowed
 
 class _HTMLText(HTMLParser):
-    """Collects an HTML email's text with line breaks, skipping quoted
-    history (blockquotes, Gmail's gmail_quote) and non-text elements."""
+    """Collects an HTML email's text with line breaks. Quoted history
+    (blockquotes, Gmail's gmail_quote) becomes "> " lines, as in a text
+    email, so reply handling drops it and forward handling can still read
+    it. Non-text elements are skipped."""
 
     BLOCKS = {"p", "div", "br", "tr", "li", "h1", "h2", "h3", "h4", "h5", "h6", "table"}
-    SKIP = {"blockquote", "style", "script", "head", "title"}
+    CELLS = {"td", "th"}
+    SKIP = {"style", "script", "head", "title"}
     VOID = {"br", "hr", "img", "meta", "link", "input", "col", "area", "base", "wbr", "source"}
+    QUOTE_START, QUOTE_END = "\x00quote+\x00", "\x00quote-\x00"
 
     def __init__(self):
         super().__init__(convert_charrefs=True)
         self.chunks = []
-        self.stack = []  # (tag, skipping) for open elements
-        self.skip_depth = 0
+        self.stack = []  # (tag, skipping, quoting) for open elements
+
+    def _skipping(self):
+        return any(skipping for _tag, skipping, _quoting in self.stack)
 
     def handle_starttag(self, tag, attrs):
+        if tag == "body":
+            # HTML lets <head> go unclosed: nothing in it reaches the body.
+            self.stack = [e for e in self.stack if e[0] not in self.SKIP]
         if tag == "hr":
             # Outlook's reply separator; matches the text "____" marker.
             self.chunks.append("\n________________________________\n")
             return
         if tag in self.BLOCKS:
             self.chunks.append("\n")
+        if tag in self.CELLS:
+            self.chunks.append(" ")
         if tag in self.VOID:
             return
         classes = (dict(attrs).get("class") or "").lower()
-        skipping = tag in self.SKIP or "gmail_quote" in classes
-        self.stack.append((tag, skipping))
-        self.skip_depth += skipping
+        quoting = tag == "blockquote" or "gmail_quote" in classes
+        if quoting:
+            self.chunks.append("\n" + self.QUOTE_START + "\n")
+        self.stack.append((tag, tag in self.SKIP, quoting))
 
     def handle_endtag(self, tag):
         if tag in self.BLOCKS:
             self.chunks.append("\n")
+        if tag in self.CELLS:
+            self.chunks.append(" ")
         for i in range(len(self.stack) - 1, -1, -1):
             if self.stack[i][0] == tag:
-                for _tag, skipping in self.stack[i:]:
-                    self.skip_depth -= skipping
+                for _tag, _skipping, quoting in self.stack[i:]:
+                    if quoting:
+                        self.chunks.append("\n" + self.QUOTE_END + "\n")
                 del self.stack[i:]
                 break
 
     def handle_data(self, data):
-        if not self.skip_depth:
+        if not self._skipping():
             self.chunks.append(data)
+
+    def text(self):
+        lines, depth = [], 0
+        for line in "".join(self.chunks).replace("\xa0", " ").split("\n"):
+            if line == self.QUOTE_START:
+                depth += 1
+            elif line == self.QUOTE_END:
+                depth = max(depth - 1, 0)
+            elif depth and line.strip():
+                lines.append("> " + line.strip())
+            else:
+                lines.append(line.rstrip())
+        return re.sub(r"\n(?:[ \t]*\n){2,}", "\n\n", "\n".join(lines)).strip()
 
 
 def html_to_text(markup):
@@ -72,8 +100,7 @@ def html_to_text(markup):
         parser.close()
     except Exception:
         return re.sub(r"<[^>]+>", " ", markup)
-    text = "".join(parser.chunks).replace("\xa0", " ")
-    return re.sub(r"\n[ \t]*\n(?:[ \t]*\n)+", "\n\n", text).strip()
+    return parser.text()
 
 
 EMAIL_CAPTURE_PATTERN = re.compile(r"^(.*?)?(?:<(.+@.+)>)?$")
@@ -587,12 +614,10 @@ class EmailClient:
         auto_submitted = str(headers.get("Auto-Submitted", "") or "").strip().lower()
         if auto_submitted.startswith("auto-replied"):
             return True
-        # Exchange marks its out-of-office replies auto-generated and
-        # X-Auto-Response-Suppress; a user's own automation sending a new
-        # request has no In-Reply-To.
-        if headers.get("In-Reply-To") and (
-            auto_submitted.startswith("auto-generated") or headers.get("X-Auto-Response-Suppress")
-        ):
+        # Exchange marks its out-of-office replies auto-generated; a user's own
+        # automation sending a new request has no In-Reply-To. Not
+        # X-Auto-Response-Suppress alone: some clients put it on all mail.
+        if headers.get("In-Reply-To") and auto_submitted.startswith("auto-generated"):
             return True
         if headers.get("X-Autoreply") or headers.get("X-Autorespond"):
             return True

@@ -347,8 +347,8 @@ def test_exchange_out_of_office_is_an_auto_reply():
     is_auto = email_client.EmailClient.is_auto_reply
 
     assert is_auto({"Auto-Submitted": "auto-generated", "In-Reply-To": "<m@x>"})
-    assert is_auto({"X-Auto-Response-Suppress": "All", "In-Reply-To": "<m@x>"})
-    assert not is_auto({"X-Auto-Response-Suppress": "All"})
+    # Some clients put this on all mail, so alone it's not enough.
+    assert not is_auto({"X-Auto-Response-Suppress": "All", "In-Reply-To": "<m@x>"})
 
 
 def test_address_hidden_in_a_comment_is_never_the_sender():
@@ -380,14 +380,18 @@ def _mime(content_type, payload, charset="utf-8"):
     return message
 
 
-def test_html_only_body_leaves_quoted_history_out():
+def test_html_only_body_marks_quoted_history():
     message = _mime(
         "text/html",
         '<div dir="ltr">Thanks!</div><br><div class="gmail_quote"><div>On Sun wrote:</div>'
         "<blockquote>I determined I need to register</blockquote></div>",
     )
 
-    assert email_client.EmailClient.text_body(message) == "Thanks!"
+    from user_intent import _strip_quoted_reply_text
+
+    text = email_client.EmailClient.text_body(message)
+    assert text.startswith("Thanks!")
+    assert _strip_quoted_reply_text(text, outlook=True) == "Thanks!"
 
 
 def test_html_only_outlook_body_keeps_separator_for_quote_cutting():
@@ -412,3 +416,17 @@ def test_plain_text_part_is_preferred():
     message.attach(MIMEText("<p>html words</p>", "html"))
 
     assert email_client.EmailClient.text_body(message) == "plain words"
+
+
+def test_html_with_unclosed_head_still_has_its_body():
+    assert email_client.html_to_text(
+        "<html><head><meta charset=utf-8><body><p>Cancel Jan 5 1-2pm</p></body></html>"
+    ) == "Cancel Jan 5 1-2pm"
+
+
+def test_html_table_cells_stay_apart():
+    from user_intent import extract_event_details
+
+    text = email_client.html_to_text("<table><tr><td>Jan 4</td><td>10am-11am</td></tr></table>")
+
+    assert extract_event_details(text) == ("Jan 4", "10am-11am")

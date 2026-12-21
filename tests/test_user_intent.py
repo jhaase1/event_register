@@ -251,3 +251,21 @@ def test_forward_with_own_event_and_cancel_removes_that_event():
     )
 
     assert extract_user_intent(email) == ("remove", ("Dec 10", "6-7pm"))
+
+
+def test_reply_naming_a_date_without_time_range_is_redirected():
+    assert extract_user_intent(_reply("Re: " + CONFIRMATION, "Can you do Jan 6 at 1pm too?")) == ("redirect", None)
+    assert extract_user_intent(
+        _reply("Re: " + CONFIRMATION, "Yes, same time on Saturday as well")
+    ) == ("redirect", None)
+
+
+def test_html_forward_reads_event_from_quoted_lines():
+    from email_client import html_to_text
+
+    body = html_to_text(
+        '<div>me too</div><div class="gmail_quote"><div>---------- Forwarded message ---------'
+        '<br>From: S</div><div>Jan 6 1-2pm open gym</div></div>'
+    )
+
+    assert extract_user_intent(_email("Fwd: open gym", body)) == ("add", ("Jan 6", "1-2pm"))
