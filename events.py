@@ -637,6 +637,14 @@ class Events:
         )
         self.conn.commit()
 
+    def was_redirected_since(self, sender, since):
+        """True if this sender was told "send a new email" anywhere since then."""
+        self.cursor.execute(
+            "SELECT 1 FROM redirected_threads WHERE sender = ? AND redirected_at >= ? LIMIT 1",
+            (sender, _to_db_timestamp(since)),
+        )
+        return self.cursor.fetchone() is not None
+
     def remove_old_redirects(self, n_days):
         cutoff = _to_db_timestamp(datetime.now() - timedelta(days=n_days))
         self.cursor.execute("DELETE FROM redirected_threads WHERE redirected_at < ?", (cutoff,))

@@ -10,7 +10,7 @@ REDIRECT_TEXT = (
     "I only act on new emails, not replies or forwards, so I didn't act on this one. "
     "To change a registration, send me a new email (not a reply or forward, and "
     'without "Re:" or "Fwd:" at the start of the subject) with the date and time. '
-    "I won't answer further replies in this thread."
+    "I won't answer further replies in this thread, and answer these at most once a day."
 )
 
 # Reply and forward prefixes, possibly stacked: "Re:", "AW:", "SV:", "RE[2]:",

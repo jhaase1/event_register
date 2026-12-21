@@ -140,10 +140,10 @@ EMAIL_FAILURE_RETENTION_DAYS = 7
 # The redirect promises not to answer further replies in its thread, so it is
 # remembered far longer than failure counts.
 REDIRECT_RETENTION_DAYS = 180
-# Redirects for auto-reply subjects are recorded under this key, once per
-# sender: a responder that drops reply headers starts a new thread each
-# time, so a per-thread record would answer it every time.
-AUTO_REPLY_SUBJECT_KEY = "auto-reply-subject"
+# A sender is told "send a new email" at most this often, in any thread: a
+# responder that drops reply headers starts a new thread each time, so the
+# once-per-thread record alone could answer it every time.
+REDIRECT_MIN_INTERVAL = timedelta(days=1)
 
 # A speculative row found "not open yet" this many times stops going back to
 # speculative: the countdown evidently can't be trusted, so it's a failure.
@@ -1401,13 +1401,14 @@ def check_for_new_event(headless=True, pending_open=None):
                 elif action == "redirect":
                     # Replies and forwards are never acted on. Answer only their
                     # sender, so the people copied on the thread don't get another email.
-                    # Once per sender per thread (the answer says so): a sender
-                    # that keeps replying without quoting or marking itself
-                    # automatic must not loop with the bot.
+                    # Once per sender per thread, and once a day at most (the
+                    # answer says so): a sender that keeps replying without
+                    # marking itself automatic must not loop with the bot.
                     sender = mailbox(email.From[0])
-                    key = AUTO_REPLY_SUBJECT_KEY if has_auto_reply_subject(email) else email.thread_id
                     try:
-                        told = events.was_redirected(key, sender)
+                        told = events.was_redirected(email.thread_id, sender) or events.was_redirected_since(
+                            sender, datetime.now() - REDIRECT_MIN_INTERVAL
+                        )
                     except Exception:
                         # Fail closed: answering without the record could loop.
                         logger.exception("Could not check earlier redirects; not answering.")
@@ -1417,13 +1418,13 @@ def check_for_new_event(headless=True, pending_open=None):
                     else:
                         logger.info("Reply or forward; asking the sender for a new email.")
                         sent = email_client.reply_to_email(
-                            email, REDIRECT_TEXT, user_tag=user_tag, reply_all=False
+                            email, REDIRECT_TEXT, user_tag=user_tag, reply_all=False, auto_submitted=True
                         )
                         # Recorded only once it went out, so a failed send is retried
                         # on their next reply rather than never told.
                         if sent:
                             try:
-                                events.mark_redirected(key, sender)
+                                events.mark_redirected(email.thread_id, sender)
                             except Exception:
                                 logger.exception("Could not record the redirect.")
 

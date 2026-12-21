@@ -1,3 +1,4 @@
+from datetime import datetime, timedelta
 import os
 import sqlite3
 import json
@@ -351,5 +352,8 @@ def test_redirects_are_remembered_per_sender_per_thread(tmp_path):
         assert db.was_redirected("thread-1", "robin@x.com")
         assert not db.was_redirected("thread-1", "john@x.com")
         assert not db.was_redirected("thread-2", "robin@x.com")
+        assert db.was_redirected_since("robin@x.com", datetime.now() - timedelta(days=1))
+        assert not db.was_redirected_since("robin@x.com", datetime.now() + timedelta(minutes=1))
+        assert not db.was_redirected_since("john@x.com", datetime.now() - timedelta(days=1))
     finally:
         db.close()

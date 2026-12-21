@@ -1,3 +1,4 @@
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 
 import main
@@ -30,10 +31,15 @@ class FakeEvents:
         pass
 
     def was_redirected(self, thread_id, sender):
-        return (thread_id, sender) in getattr(self, "_redirected", set())
+        return (thread_id, sender) in getattr(self, "_redirected", {})
 
-    def mark_redirected(self, thread_id, sender):
-        self._redirected = getattr(self, "_redirected", set()) | {(thread_id, sender)}
+    def was_redirected_since(self, sender, since):
+        return any(
+            s == sender and when >= since for (_t, s), when in getattr(self, "_redirected", {}).items()
+        )
+
+    def mark_redirected(self, thread_id, sender, when=None):
+        self._redirected = {**getattr(self, "_redirected", {}), (thread_id, sender): when or datetime.now()}
 
     def close(self):
         self.closed = True
@@ -71,8 +77,12 @@ class FakeEmailClient:
     def delete_email(self, email):
         self.deleted_ids.append(email.id)
 
-    def reply_to_email(self, email, reply_plaintext, reply_html=None, subject=None, user_tag=None, reply_all=True):
+    def reply_to_email(
+        self, email, reply_plaintext, reply_html=None, subject=None, user_tag=None, reply_all=True,
+        auto_submitted=False,
+    ):
         self.replied_ids.append(email.id)
+        self.auto_submitted_flags = getattr(self, "auto_submitted_flags", []) + [auto_submitted]
         self.reply_bodies.append(reply_plaintext)
         self.reply_all_flags.append(reply_all)
         return None if getattr(self, "fail_sends", False) else {"id": "sent"}
@@ -493,10 +503,10 @@ def test_failure_on_an_automatic_email_is_never_answered(monkeypatch):
     assert fake_client.replied_ids == []
 
 
-def test_auto_reply_subject_is_answered_once_per_sender_across_threads(monkeypatch):
+def test_sender_is_redirected_at_most_once_a_day_across_threads(monkeypatch):
     emails = []
     for n in range(3):
-        email = _make_email(f"ooo-{n}", subject="Out of office: Event Registration Cancellation")
+        email = _make_email(f"ooo-{n}", subject="Re: Event Registration Cancellation")
         email.thread_id = f"thread-{n}"
         email.From = ["robin@example.com"]
         emails.append(email)
@@ -504,4 +514,15 @@ def test_auto_reply_subject_is_answered_once_per_sender_across_threads(monkeypat
     client, _events = _redirect_run(monkeypatch, emails)
 
     assert client.replied_ids == ["ooo-0"]
+    assert client.auto_submitted_flags == [True]
     assert client.archived_ids == ["ooo-0", "ooo-1", "ooo-2"]
+
+
+def test_sender_told_over_a_day_ago_is_told_again_in_a_new_thread(monkeypatch):
+    events = FakeEvents()
+    events.mark_redirected("old-thread", "robin@example.com", when=datetime.now() - timedelta(days=2))
+    email = _thread_reply("robin-1", "robin@example.com")
+
+    client, _events = _redirect_run(monkeypatch, [email], events=events)
+
+    assert client.replied_ids == ["robin-1"]

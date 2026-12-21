@@ -25,10 +25,13 @@ from user_config import is_sender_allowed
 # An address as it may appear in a header we send: RFC 5322 dot-atom local
 # part, dotted domain. Nothing (",", ";", ":", "(", "[", "\\") that could turn
 # into a second recipient when the address is written into To or Cc.
-ADDRESS_RE = re.compile(
-    r"[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+(?:\.[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+)*"
-    r"@[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)+"
-)
+# Non-ASCII letters and digits (internationalized addresses), never spaces
+# or punctuation.
+_INTL = r"[^\W\x00-\x7f]"
+_ATOM = r"(?:[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]|" + _INTL + r")+"
+_LABEL_CHAR = r"(?:[A-Za-z0-9]|" + _INTL + r")"
+_LABEL = _LABEL_CHAR + r"(?:(?:" + _LABEL_CHAR + r"|-)*" + _LABEL_CHAR + r")?"
+ADDRESS_RE = re.compile(_ATOM + r"(?:\." + _ATOM + r")*@" + _LABEL + r"(?:\." + _LABEL + r")+")
 
 # Every unread email is parsed before any sender check, so cap what is read.
 MAX_BODY_BYTES = 200_000
@@ -392,9 +395,13 @@ class EmailClient:
         return to, cc, left_off
 
     def reply_to_email(
-        self, email, reply_plaintext, reply_html=None, subject=None, user_tag=None, reply_all=True
+        self, email, reply_plaintext, reply_html=None, subject=None, user_tag=None, reply_all=True,
+        auto_submitted=False,
     ):
-        """Replies to an email: to its sender, and with reply_all to the others on it."""
+        """Replies to an email: to its sender, and with reply_all to the others on it.
+        auto_submitted marks it as an automatic answer (RFC 3834), which
+        responders won't answer but which some forwarding rules and lists
+        drop, so it is only for answers nobody needs to keep."""
         logger.info(f"Replying to email with ID {email.id}...")
         logger.debug(f"Reply content: {reply_plaintext}")
         if not self.creds:
@@ -441,8 +448,9 @@ class EmailClient:
             if cc:
                 message['Cc'] = ", ".join(cc)
             message['From'] = from_address
-            # RFC 3834: tells out-of-office responders not to answer the bot.
-            message['Auto-Submitted'] = 'auto-replied'
+            if auto_submitted:
+                # RFC 3834: tells out-of-office responders not to answer the bot.
+                message['Auto-Submitted'] = 'auto-replied'
             message['Subject'] = self.clean_subject(subject or email.subject)
             message['References'] = email.message_id
             message['In-Reply-To'] = email.message_id

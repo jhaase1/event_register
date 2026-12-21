@@ -27,7 +27,10 @@ class _FakeGmail:
         return {"id": "sent"}
 
 
-def _reply(monkeypatch, original, user_tag="default", scheduler=SCHEDULER, allowed=ALLOWED, contacts=None):
+def _reply(
+    monkeypatch, original, user_tag="default", scheduler=SCHEDULER, allowed=ALLOWED, contacts=None,
+    **reply_kwargs,
+):
     service = _FakeGmail()
     monkeypatch.setattr(email_client, "build", lambda *_a, **_k: service)
     monkeypatch.setattr(
@@ -42,7 +45,7 @@ def _reply(monkeypatch, original, user_tag="default", scheduler=SCHEDULER, allow
     # people as the user's config.
     in_contacts = allowed if contacts is None else contacts
     client._contacts_cache = {email_client.EmailClient._mailbox(a) for a in in_contacts}
-    client.reply_to_email(original, "hello", user_tag=user_tag)
+    client.reply_to_email(original, "hello", user_tag=user_tag, **reply_kwargs)
     raw = base64.urlsafe_b64decode(service.sent["raw"])
     return email_lib.message_from_bytes(raw, policy=policy.default)
 
@@ -279,10 +282,17 @@ def test_list_precedence_is_not_an_auto_reply():
     assert is_auto({"Precedence": "auto_reply"})
 
 
-def test_replies_tell_auto_responders_not_to_answer(monkeypatch):
-    sent = _reply(monkeypatch, _original(From=["john@example.com"]))
+def test_automatic_answers_tell_auto_responders_not_to_answer(monkeypatch):
+    sent = _reply(monkeypatch, _original(From=["john@example.com"]), auto_submitted=True)
 
     assert sent["Auto-Submitted"] == "auto-replied"
+
+
+def test_confirmations_are_not_marked_automatic(monkeypatch):
+    # Some forwarding rules and lists drop Auto-Submitted mail.
+    sent = _reply(monkeypatch, _original(From=["john@example.com"]))
+
+    assert sent["Auto-Submitted"] is None
 
 
 def test_malformed_entry_next_to_a_normal_one_keeps_both():
@@ -612,3 +622,13 @@ def test_unclosed_parenthesis_in_a_name_keeps_the_addresses():
     assert extract("Smith :( <s@x.com>") == ["s@x.com"]
     # A closed comment still hides what it holds.
     assert extract("(evil@x.com) <s@x.com>, b@y.com") == ["s@x.com", "b@y.com"]
+
+
+def test_internationalized_addresses_are_read():
+    extract = email_client.EmailClient.extract_email_address
+
+    assert extract("Jos\u00e9 <jos\u00e9@example.com>") == ["jos\u00e9@example.com"]
+    assert extract("user@b\u00fccher.de") == ["user@b\u00fccher.de"]
+    # Non-ASCII spaces and punctuation still never make an address.
+    assert extract("<a\u00a0b@x.com>") == []
+    assert extract("<a\u201cb@x.com>") == []
