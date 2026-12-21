@@ -366,3 +366,53 @@ def test_forward_naming_the_same_date_is_acted_on():
     email = _email("Fwd: Open gym", "Sign me up for the Jan 6 one" + FORWARD_MARK + "Open gym Jan 6 1-2pm")
 
     assert extract_user_intent(email) == ("add", ("Jan 6", "1-2pm"))
+
+
+@pytest.mark.parametrize("text", [
+    "Great, what about the 13th?",
+    "Thanks! Is the 13th still open?",
+    "Ok\n\nWhat about Jan 13?",
+    "Thanks!\n\nJan 13 at 1pm?",
+    "?",
+    "!!!",
+])
+def test_questions_and_bare_punctuation_are_answered(text):
+    assert extract_user_intent(_reply("Re: " + CONFIRMATION, text)) == ("redirect", None)
+
+
+def test_forward_saying_unregister_removes():
+    email = _email("Fwd: " + CONFIRMATION, "Unregister me from this one please" + FORWARD_MARK + "Confirmed.")
+
+    assert extract_user_intent(email) == ("remove", ("Mon, Jan 4th", "9:30a - 11a"))
+
+
+def test_forward_declining_without_cancel_asks_back():
+    email = _email("Fwd: " + CONFIRMATION, "Can't make this one anymore" + FORWARD_MARK + "Confirmed.")
+
+    assert extract_user_intent(email) == (None, None)
+
+
+def test_new_email_saying_unregister_removes():
+    assert extract_user_intent(_email("Unregister Mon, Jan 4th 9:30a - 11a", "")) == (
+        "remove", ("Mon, Jan 4th", "9:30a - 11a")
+    )
+
+
+def test_new_email_declining_without_cancel_asks_back():
+    assert extract_user_intent(_email("Mon, Jan 4th 9:30a - 11a", "I can't make it")) == (None, None)
+
+
+def test_drop_in_event_name_is_still_an_add():
+    assert extract_user_intent(_email("Drop-in Mon, Jan 4th 9:30a - 11a", "")) == (
+        "add", ("Mon, Jan 4th", "9:30a - 11a")
+    )
+
+
+def test_reply_with_forward_marker_in_quoted_history_is_still_a_reply():
+    email = _reply(
+        "R: Jan 6 1-2pm",
+        "Please cancel Jan 6 1-2pm" + FORWARD_MARK + "Open gym Jan 6 1-2pm",
+        in_reply_to="<m@x>",
+    )
+
+    assert extract_user_intent(email) == ("redirect", None)

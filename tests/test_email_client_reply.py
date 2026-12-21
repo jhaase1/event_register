@@ -563,3 +563,62 @@ def test_single_quoted_display_name_repeating_the_address_is_fine():
     assert email_client.EmailClient.extract_email_address("'robin@x.com' <robin@x.com>") == [
         "robin@x.com"
     ]
+
+
+def test_raw_utf8_subject_is_not_garbled():
+    message = email_lib.message_from_bytes(
+        "Subject: Caf\u00e9 Jan 6 1-2pm\nFrom: a@b.com\n\nhi".encode("utf-8")
+    )
+
+    assert email_client.EmailClient.clean_subject(message["Subject"]) == "Caf\u00e9 Jan 6 1-2pm"
+
+
+def test_parenthesis_inside_quoted_name_is_not_a_comment():
+    extract = email_client.EmailClient.extract_email_address
+
+    assert extract('"Smith :-(" <a@b.com>') == ["a@b.com"]
+    assert extract('"Ryan, Robin (Contractor" <r@b.com>') == ["r@b.com"]
+
+
+def test_contacts_network_error_means_unconfirmed_not_a_failed_reply(monkeypatch):
+    def broken(*_a, **_k):
+        raise ConnectionError("network down")
+
+    monkeypatch.setattr(email_client, "build", broken)
+    client = email_client.EmailClient.__new__(email_client.EmailClient)
+    client.creds = object()
+
+    assert client._contact_mailboxes() is None
+    assert client.is_sender_authorized("robin@example.com") is False
+
+
+def test_unparseable_email_is_archived_and_reported(monkeypatch):
+    class Gmail:
+        def users(self):
+            return self
+
+        def messages(self):
+            return self
+
+        def list(self, **_k):
+            self.result = {"messages": [{"id": "bad-1"}]}
+            return self
+
+        def get(self, **_k):
+            self.result = {"raw": "not base64 at all!", "threadId": "t"}
+            return self
+
+        def execute(self):
+            return self.result
+
+    monkeypatch.setattr(email_client, "build", lambda *_a, **_k: Gmail())
+    client = email_client.EmailClient.__new__(email_client.EmailClient)
+    client.creds = object()
+    handled, notices = [], []
+    client.mark_email_as_read = lambda e: handled.append(("read", e.id))
+    client.archive_email = lambda e: handled.append(("archived", e.id))
+    client.send_notification = lambda subject, body, user_tag=None: notices.append(subject)
+
+    assert client.read_new_emails() == []
+    assert handled == [("read", "bad-1"), ("archived", "bad-1")]
+    assert notices == ["Email could not be read"]

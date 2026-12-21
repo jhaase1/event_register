@@ -1,4 +1,5 @@
 import re
+import unicodedata
 from types import SimpleNamespace
 
 from logging_config import get_logger
@@ -75,6 +76,17 @@ DECLINE_WORD_RE = re.compile(
     re.IGNORECASE,
 )
 
+# Explicit remove words, in new emails and forwards ("drop" is left out:
+# "Drop-in" names events).
+REMOVE_WORD_RE = re.compile(r"\b(?:stop|cancel|remove|unregister|withdraw)", re.IGNORECASE)
+# Declining without a remove word ("Can't make this one anymore"): ask back
+# rather than register.
+DECLINE_PHRASE_RE = re.compile(
+    r"\b(?:can['\u2019]?t|cannot|can\s+not|won['\u2019]?t|will\s+not|unable\s+to"
+    r"|not\s+(?:going|coming|able|attending|make))\b",
+    re.IGNORECASE,
+)
+
 # Where a signature starts: the "-- " delimiter, or a mobile client's line.
 SIGNATURE_START_RE = re.compile(
     r"^(?:--[ \t]*$|Sent from my\b|Get Outlook for\b|Sent from Mail for\b)",
@@ -91,9 +103,13 @@ def _is_acknowledgement(text):
     text = (text[:signature.start()] if signature else text).strip()
     if not text:
         return False
+    if "?" in text:
+        # "Thanks! Is the 13th still open?" asks something.
+        return False
     if not re.search(r"[^\W_]", text):
-        # Only emoji and punctuation, like a Gmail emoji reaction.
-        return True
+        # Only emoji (and punctuation), like a Gmail emoji reaction; bare
+        # punctuation with no emoji isn't an acknowledgement.
+        return any(unicodedata.category(c) == "So" for c in text)
     first, _, rest = text.partition("\n\n")
     if len(first) > MAX_ACK_CHARS or not ACK_RE.search(first):
         return False
@@ -157,13 +173,14 @@ def _strip_quoted_reply_text(body, outlook=False, forward=False):
 
 
 def is_forward(email):
-    """A forward: a forward prefix, or (without a reply prefix) a body with a
-    forward marker. Gmail forwards may carry In-Reply-To, and some localized
-    prefixes are unknown, so the marker counts too."""
+    """A forward: a forward prefix, or (without a reply prefix or reply
+    headers) a body with a forward marker, since some localized prefixes are
+    unknown."""
     subject = email.subject or ""
     if FORWARD_PREFIX_RE.match(subject):
         return True
-    if REPLY_PREFIX_RE.match(subject):
+    if REPLY_PREFIX_RE.match(subject) or getattr(email, "in_reply_to", None):
+        # A reply's quoted history may hold a forward marker.
         return False
     body = (email.body or "").replace("\r\n", "\n")
     return any(r.search(body) for r in FORWARD_START_RES)
@@ -242,9 +259,12 @@ def extract_user_intent(email, assumed_action="add"):
         return None, None
     logger.info(f"Found event date: {event_details[0]}, time range: {event_details[1]}")
 
-    if re.search(r"\b(?:stop|cancel|remove)", corpus, re.IGNORECASE):
+    if REMOVE_WORD_RE.search(corpus):
         logger.info("Detected action: remove")
         return "remove", event_details
+    if DECLINE_PHRASE_RE.search(corpus):
+        logger.info("Email declines without saying cancel; asking.")
+        return None, None
     logger.info(f"Detected action: {assumed_action}")
     return assumed_action, event_details
 
@@ -270,7 +290,7 @@ def _forward_intent(subject, body, assumed_action):
         found = set()
         if re.search(r"\breport", text, re.IGNORECASE):
             found.add("report")
-        if re.search(r"\b(?:stop|cancel|remove)", text, re.IGNORECASE):
+        if REMOVE_WORD_RE.search(text):
             found.add("remove")
         if re.search(r"\b(?:register|sign\s+(?:\w+\s+)?up|add|book)\b", text, re.IGNORECASE):
             found.add("add")
@@ -281,6 +301,9 @@ def _forward_intent(subject, body, assumed_action):
         logger.info(f"Forwarder's text asks for several things ({sorted(own)}); asking.")
         return None, None
     action = next(iter(own), None)
+    if action is None and DECLINE_PHRASE_RE.search(own_text):
+        logger.info("Forwarder declines without saying cancel; asking.")
+        return None, None
     if action == "report":
         logger.info("Detected action: report")
         return "report", None

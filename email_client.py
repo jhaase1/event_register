@@ -7,7 +7,7 @@ import json
 import sys
 from types import SimpleNamespace
 from email.message import EmailMessage
-from email.header import decode_header, make_header
+from email.header import decode_header
 import email
 import html
 
@@ -231,7 +231,9 @@ class EmailClient:
                 page_token = results.get("nextPageToken")
                 if not page_token:
                     break
-        except HttpError as error:
+        except Exception as error:
+            # Network or auth trouble too: a reply must not fail over the
+            # Cc check after its action already ran.
             logger.info(f"An error occurred reading contacts: {error}")
             return None
         self._contacts_cache = mailboxes
@@ -328,6 +330,17 @@ class EmailClient:
                     unreadable = SimpleNamespace(id=message["id"])
                     self.mark_email_as_read(unreadable)
                     self.archive_email(unreadable)
+                    try:
+                        # Not answered (its sender wasn't checked), but not lost.
+                        self.send_notification(
+                            subject="Email could not be read",
+                            body=(
+                                f"Email {message['id']} failed to parse with an error and was "
+                                "archived without being handled. Find it in All Mail."
+                            ),
+                        )
+                    except Exception:
+                        logger.exception("Could not send the unreadable-email notice.")
                     continue
                 msgs.append(msg_namespace)
 
@@ -662,8 +675,20 @@ class EmailClient:
         folding removed (a header value may not contain a line break)."""
         if raw is None:
             return ""
+
+        def decode(chunk, charset):
+            if isinstance(chunk, str):
+                return chunk
+            # Raw 8-bit headers come back as "unknown-8bit": almost always UTF-8.
+            for name in ([charset] if charset and charset != "unknown-8bit" else []) + ["utf-8"]:
+                try:
+                    return chunk.decode(name)
+                except (LookupError, UnicodeDecodeError):
+                    continue
+            return chunk.decode("latin-1")
+
         try:
-            text = str(make_header(decode_header(str(raw))))
+            text = "".join(decode(chunk, charset) for chunk, charset in decode_header(raw))
         except Exception:
             text = str(raw)
         return re.sub(r"[\r\n]+[ \t]*", " ", text).strip()
@@ -723,13 +748,20 @@ class EmailClient:
         guessed at: the sender's address is what gets authorized."""
         # Comments ("(...)") are not part of the address and can hide one.
         # One pass with a depth counter: nested comments can't make it slow.
-        kept, depth = [], 0
+        # Parentheses inside a quoted name or the brackets are not comments.
+        kept, depth, in_quote, in_angle = [], 0, False, False
         for char in entry[:MAX_HEADER_CHARS]:
-            if char == "(":
+            if not depth and char == '"' and not in_angle:
+                in_quote = not in_quote
+            elif not depth and not in_quote and char in "<>":
+                in_angle = char == "<"
+            elif not in_quote and not in_angle and char == "(":
                 depth += 1
-            elif char == ")" and depth:
+                continue
+            elif not in_quote and not in_angle and char == ")" and depth:
                 depth -= 1
-            elif not depth:
+                continue
+            if not depth:
                 kept.append(char)
         # A quoted display name may hold anything, brackets included.
         entry = re.sub(r'"[^"]*"', " ", "".join(kept))
