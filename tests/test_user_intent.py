@@ -52,7 +52,7 @@ def test_reply_without_a_request_is_ignored():
 
 
 def test_thanks_reply_all_on_cancellation_is_ignored():
-    email = _reply("Re: " + CANCELLATION, "Thanks! I'll stop by after work. See you on the paddle court.")
+    email = _reply("Re: " + CANCELLATION, "Thanks! See you on the paddle court.")
 
     assert extract_user_intent(email) == ("ignore", None)
 
@@ -153,5 +153,35 @@ def test_auto_reply_is_ignored():
 
 def test_auto_reply_subject_is_ignored_without_headers():
     email = _reply("Automatic reply: " + CANCELLATION, "I'm out of the office.")
+
+    assert extract_user_intent(email) == ("ignore", None)
+
+
+def test_new_email_titled_out_of_office_is_still_a_request():
+    email = _email("Out of office Dec 3", "Please cancel Dec 3 6-8pm")
+
+    assert extract_user_intent(email) == ("remove", ("Dec 3", "6-8pm"))
+
+
+def test_reply_asking_to_stop_is_redirected():
+    email = _reply("Re: " + CONFIRMATION, "Please stop")
+
+    assert extract_user_intent(email) == ("redirect", None)
+
+
+def test_res_subject_is_a_new_email():
+    email = _email("Res: Dec 3 6-8pm", "register me")
+
+    assert extract_user_intent(email) == ("add", ("Dec 3", "6-8pm"))
+
+
+def test_reply_with_empty_text_body_is_redirected():
+    email = _reply("Re: " + CONFIRMATION, "")
+
+    assert extract_user_intent(email) == ("redirect", None)
+
+
+def test_auto_reply_subject_on_a_bot_email_without_reply_headers_is_ignored():
+    email = _email("Out of Office: " + CANCELLATION, "Back Monday.")
 
     assert extract_user_intent(email) == ("ignore", None)

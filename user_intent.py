@@ -4,18 +4,22 @@ from logging_config import get_logger
 logger = get_logger(__name__)
 logger.setLevel("DEBUG")
 
-# "Re:", "AW:", "SV:", "RE[2]:" and the like, possibly stacked.
+# "Re:", "AW:", "SV:", "RE[2]:" and the like, possibly stacked. Not short
+# prefixes like "R:" or "Res:" that also start ordinary subjects; replies
+# with those still carry an In-Reply-To header.
 REPLY_PREFIX_RE = re.compile(
-    r"^\s*(?:(?:re|aw|sv|antw|vs|r|res|odp|ynt)\s*(?:\[\d+\])?\s*:\s*)+",
+    r"^\s*(?:(?:re|aw|sv|antw|odp|ynt)\s*(?:\[\d+\])?\s*:\s*)+",
     re.IGNORECASE,
 )
 # Forwards carry a new request in the forwarded text, even when the mail
 # client kept the original's In-Reply-To header.
 FORWARD_PREFIX_RE = re.compile(r"^\s*(?:fw|fwd|wg|tr)\s*:", re.IGNORECASE)
 
-# Out-of-office replies whose headers didn't say so.
+# Out-of-office replies whose headers didn't say so. Responders prefix the
+# original subject and a colon ("Automatic reply: ..."); a person's own "Out of
+# office Dec 3" has no colon and may well be a request.
 AUTO_REPLY_SUBJECT_RE = re.compile(
-    r"^\s*(?:automatic reply|auto[- ]?reply|autoreply|out of (?:the )?office|auto:)",
+    r"^\s*(?:automatic reply|auto[- ]?reply|autoreply|out of (?:the )?office|auto)\s*:",
     re.IGNORECASE,
 )
 
@@ -33,8 +37,12 @@ OUTLOOK_QUOTE_RES = [
 ]
 
 # Words that suggest a reply was meant as a request.
+# Generous on purpose: the only effect is a "send a new email" answer to the
+# reply's sender.
 REQUEST_WORD_RE = re.compile(
-    r"\b(?:cancel\w*|remove|unregister|register|report|add|book)\b", re.IGNORECASE
+    r"\b(?:cancel\w*|remove|unregister|register|report|add|book|stop|drop|sign\w*"
+    r"|unsubscribe|waitlist|wait\s*list|instead|switch|change|move)\b",
+    re.IGNORECASE,
 )
 
 
@@ -85,14 +93,18 @@ def extract_user_intent(email, assumed_action="add"):
 
     # Never act on or answer machine-sent mail: an out-of-office reply to the
     # bot's "Cancellation" email would otherwise cancel again, and loop.
-    if getattr(email, "auto_reply", False) or AUTO_REPLY_SUBJECT_RE.match(subject):
+    if getattr(email, "auto_reply", False) or AUTO_REPLY_SUBJECT_RE.match(
+        REPLY_PREFIX_RE.sub("", subject)
+    ):
         logger.info("Automatic reply ignored.")
         return "ignore", None
 
     if is_reply(email):
         new_text = _strip_quoted_reply_text(email.body, outlook=True)
         logger.debug(f"Reply text: {new_text}")
-        if REQUEST_WORD_RE.search(new_text) or extract_event_details(new_text):
+        # An empty text body is usually an HTML-only email we can't read:
+        # answer it rather than drop what may be a request.
+        if not new_text or REQUEST_WORD_RE.search(new_text) or extract_event_details(new_text):
             logger.info("Reply may be a request; asking for a new email.")
             return "redirect", None
         logger.info("Reply without a request ignored.")

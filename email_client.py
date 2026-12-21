@@ -366,6 +366,8 @@ class EmailClient:
             if cc:
                 message['Cc'] = ", ".join(cc)
             message['From'] = from_address
+            # RFC 3834: tells out-of-office responders not to answer the bot.
+            message['Auto-Submitted'] = 'auto-replied'
             message['Subject'] = subject or email.subject
             message['References'] = email.message_id
             message['In-Reply-To'] = email.message_id
@@ -425,6 +427,7 @@ class EmailClient:
 
             message['To'] = me
             message['From'] = from_address
+            message['Auto-Submitted'] = 'auto-generated'
             message['Subject'] = subject
 
             encoded_message = base64.urlsafe_b64encode(message.as_bytes()).decode()
@@ -446,6 +449,7 @@ class EmailClient:
                     wm_message.set_content(body)
                     wm_message['To'] = self.webmaster
                     wm_message['From'] = from_address
+                    wm_message['Auto-Submitted'] = 'auto-generated'
                     wm_message['Subject'] = subject
 
                     encoded_wm = base64.urlsafe_b64encode(wm_message.as_bytes()).decode()
@@ -513,15 +517,16 @@ class EmailClient:
 
     @staticmethod
     def is_auto_reply(headers):
-        """True for machine-sent mail (out-of-office, vacation responders, lists),
+        """True for machine-sent mail (out-of-office, vacation responders),
         which must never be acted on or answered: the answer could loop."""
         auto_submitted = str(headers.get("Auto-Submitted", "") or "").strip().lower()
         if auto_submitted and auto_submitted != "no":
             return True
         if headers.get("X-Autoreply") or headers.get("X-Autorespond"):
             return True
+        # Not "bulk" or "list": requests relayed through a group carry those.
         precedence = str(headers.get("Precedence", "") or "").strip().lower()
-        return precedence in ("auto_reply", "bulk", "list", "junk")
+        return precedence == "auto_reply"
 
     @staticmethod
     def extract_email_address(emails):
@@ -540,14 +545,19 @@ class EmailClient:
             return []
         values = emails if isinstance(emails, list) else [emails]
         result = []
-        for _name, address in getaddresses([str(v) for v in values if v]):
-            address = address.strip()
-            if re.fullmatch(r"[^\s@<>]+@[^\s@<>]+", address):
-                result.append(address)
-            else:
-                # Malformed, e.g. a bare "John john@x.com" with no angle
-                # brackets: getaddresses returns it whole, so pick out the address.
-                result.extend(re.findall(r"[\w.+-]+@[\w.-]+\b", address))
+        for value in values:
+            if not value:
+                continue
+            value = str(value)
+            parsed = [
+                address.strip() for _name, address in getaddresses([value])
+                if re.fullmatch(r"[^\s@<>]+@[^\s@<>]+", address.strip())
+            ]
+            # A header the parser can't read (a bare "John john@x.com", stray
+            # quotes) comes back whole or empty: pick the addresses out of it.
+            for address in parsed or re.findall(r"[\w.+-]+@[\w.-]+\b", value):
+                if address.lower() not in (a.lower() for a in result):
+                    result.append(address)
         return result
 
 

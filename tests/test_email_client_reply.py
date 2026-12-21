@@ -234,7 +234,6 @@ def test_auto_reply_headers_are_detected():
 
     assert is_auto({"Auto-Submitted": "auto-replied"})
     assert is_auto({"X-Autoreply": "yes"})
-    assert is_auto({"Precedence": "bulk"})
     assert not is_auto({"Auto-Submitted": "no"})
     assert not is_auto({})
 
@@ -260,3 +259,23 @@ def test_reply_all_off_answers_only_the_sender(monkeypatch):
 
 def test_from_header_without_angle_brackets_still_parses():
     assert email_client.EmailClient.extract_email_address("John john@x.com") == ["john@x.com"]
+
+
+def test_unparseable_header_falls_back_to_finding_the_address():
+    extract = email_client.EmailClient.extract_email_address
+
+    assert extract('Jo"hn <j@x.com>') == ["j@x.com"]
+    assert extract("john@x.com <john@x.com>") == ["john@x.com"]
+
+
+def test_list_precedence_is_not_an_auto_reply():
+    is_auto = email_client.EmailClient.is_auto_reply
+
+    assert not is_auto({"Precedence": "list"})
+    assert is_auto({"Precedence": "auto_reply"})
+
+
+def test_replies_tell_auto_responders_not_to_answer(monkeypatch):
+    sent = _reply(monkeypatch, _original(From=["john@example.com"]))
+
+    assert sent["Auto-Submitted"] == "auto-replied"
