@@ -1,3 +1,4 @@
+import pytest
 import base64
 import email as email_lib
 from email import policy
@@ -646,3 +647,43 @@ def test_bare_token_pattern_stays_fast_on_dot_runs():
     start = time.perf_counter()
     email_client.EmailClient.extract_email_address("a@" + "." * 9990 + "@")
     assert time.perf_counter() - start < 0.05
+
+
+@pytest.mark.parametrize("header", [
+    "victim@contact.com <attacker@evil.com",
+    "<attacker@evil.com, victim@contact.com",
+    "attacker@evil.com> victim@contact.com",
+    "<<attacker@evil.com>victim@contact.com>",
+])
+def test_a_malformed_second_address_makes_from_name_nobody(header):
+    assert email_client.EmailClient.extract_email_address(header, strict=True) == []
+
+
+def test_two_from_headers_name_nobody(monkeypatch):
+    raw = b"From: victim@contact.com\nFrom: attacker@evil.com\nTo: bot@gmail.com\nSubject: Jan 5 1-2pm\n\nx"
+
+    class Gmail:
+        def users(self):
+            return self
+
+        def messages(self):
+            return self
+
+        def list(self, **_k):
+            self.result = {"messages": [{"id": "m1"}]}
+            return self
+
+        def get(self, **_k):
+            self.result = {"id": "m1", "raw": base64.urlsafe_b64encode(raw).decode(), "threadId": "t"}
+            return self
+
+        def execute(self):
+            return self.result
+
+    monkeypatch.setattr(email_client, "build", lambda *_a, **_k: Gmail())
+    client = email_client.EmailClient.__new__(email_client.EmailClient)
+    client.creds = object()
+
+    [message] = client.read_new_emails()
+    assert message.From == []
+    assert message.To == ["bot@gmail.com"]

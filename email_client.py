@@ -217,11 +217,14 @@ class EmailClient:
 
                     address_fields = {
                         field: self.extract_email_address(
-                            email_message.get(field, ""),
+                            ", ".join(str(v) for v in email_message.get_all(field) or []),
                             # Every From entry must be read: it is what gets authorized.
                             strict=field == "From",
                         ) for field in ["To", "From", "Cc"]
                     }
+                    if len(email_message.get_all("From") or []) > 1:
+                        # Others may go by the other From: names nobody.
+                        address_fields["From"] = []
                 
                     body = self.text_body(email_message)
 
@@ -719,6 +722,11 @@ class EmailClient:
             # No "." in the domain's classes, so a run of dots can't backtrack.
             if re.fullmatch(r"[^\s@<>\"']+@[^\s@<>\"'.]+(?:\.[^\s@<>\"'.]+)+", t.strip(",;'\""))
         ]
+        # Anything else with text on both sides of an "@" (a bracket left
+        # open, a stray ">") may be read as an address elsewhere: ambiguous.
+        # A lone "@" or "@handle" in a name is fine.
+        if sum(bool(re.search(r"[^@\s]@[^@\s]", t)) for t in outside.split()) != len(outside_tokens):
+            return None
         if brackets:
             address = brackets[-1].strip()
             if any(b.strip().lower() != address.lower() for b in brackets):
