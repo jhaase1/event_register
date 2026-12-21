@@ -7,7 +7,9 @@ import json
 import sys
 from types import SimpleNamespace
 from email.message import EmailMessage
+from email.utils import getaddresses
 import email
+import html
 
 from google.auth.transport.requests import Request
 from google.oauth2.credentials import Credentials
@@ -17,6 +19,7 @@ from googleapiclient.errors import HttpError
 from google.auth.exceptions import RefreshError
 
 from logging_config import get_logger
+from user_config import is_sender_allowed
 
 EMAIL_CAPTURE_PATTERN = re.compile(r"^(.*?)?(?:<(.+@.+)>)?$")
 
@@ -188,6 +191,8 @@ class EmailClient:
                     id=id,
                     thread_id=thread_id,
                     message_id=message_id,
+                    in_reply_to=email_message.get("In-Reply-To"),
+                    auto_reply=self.is_auto_reply(email_message),
                 )
                 msgs.append(msg_namespace)
 
@@ -247,6 +252,71 @@ class EmailClient:
         except HttpError as error:
             logger.info(f"An error occurred: {error}")
 
+    @staticmethod
+    def _mailbox(address):
+        """The mailbox an address delivers to, as far as can be known: lowercased,
+        and for Gmail with dots and any plus tag removed and googlemail.com folded
+        into gmail.com. Other domains keep their plus tag, since there it may name
+        a separate mailbox or alias."""
+        local, _, domain = address.strip().lower().partition('@')
+        if domain in ("gmail.com", "googlemail.com"):
+            local, domain = local.split('+')[0].replace('.', ''), "gmail.com"
+        return f"{local}@{domain}"
+
+    @classmethod
+    def _is_own_address(cls, address, me):
+        """True for any address that may reach the scheduler, plus-tagged or not.
+        Errs toward True: leaving one out of a reply is always safe."""
+        def untagged(a):
+            local, _, domain = a.strip().lower().partition('@')
+            return cls._mailbox(f"{local.split('+')[0]}@{domain}")
+        return untagged(address) == untagged(me)
+
+    @classmethod
+    def _reply_recipients(cls, email, me, user_tag):
+        """Reply-all recipients as (to, cc, left_off): the sender, the others on
+        the email, and the others who were not copied.
+
+        Every address of the scheduler itself is dropped, in any spelling that
+        reaches its mailbox, so one user's tag is never shown to the other people
+        on a reply. Only the sender is checked before an email is acted on, so
+        anyone else is copied only if they're authorized for this user too:
+        otherwise a spoofed sender could Cc an outsider and get the user's
+        schedule back.
+        """
+        seen = set()
+        left_off = []
+
+        def keep(addresses, check_allowed):
+            kept = []
+            for address in addresses or []:
+                mailbox = cls._mailbox(address)
+                if cls._is_own_address(address, me) or mailbox in seen:
+                    continue
+                seen.add(mailbox)
+                if check_allowed and not (
+                    user_tag and is_sender_allowed(address, user_tag, normalize=cls._mailbox)
+                ):
+                    logger.warning(f"Not copying {address} on the reply: not authorized for '{user_tag}'.")
+                    left_off.append(address)
+                    continue
+                kept.append(address)
+            return kept
+
+        # Only the first From address is the one checked before acting on an
+        # email; any other one is treated like a co-recipient.
+        senders = list(email.From or [])
+        to = keep(senders[:1], check_allowed=False)
+        others = (
+            senders[1:]
+            + list(getattr(email, "To", None) or [])
+            + list(getattr(email, "Cc", None) or [])
+        )
+        cc = keep(others, check_allowed=True)
+        if not to:
+            return cc, [], left_off
+        return to, cc, left_off
+
     def reply_to_email(self, email, reply_plaintext, reply_html=None, subject=None, user_tag=None):
         """Replies to an email."""
         logger.info(f"Replying to email with ID {email.id}...")
@@ -257,14 +327,27 @@ class EmailClient:
         try:
             service = build("gmail", "v1", credentials=self.creds, cache_discovery=False)
 
+            me = self.user.lower()
+            to, cc, left_off = self._reply_recipients(email, me, user_tag)
+            if left_off:
+                # Tell the sender, so a missing person is noticed rather than
+                # only logged. A count, not the addresses: those are whatever the
+                # sender wrote, and a spoofed sender could plant text in this email.
+                count = len(left_off)
+                who = "1 person" if count == 1 else f"{count} people"
+                note = (
+                    f"I didn't copy {who} from your email on this reply because "
+                    "they aren't authorized for this account."
+                )
+                reply_plaintext = f"{reply_plaintext}\n\n{note}"
+                if reply_html:
+                    reply_html = f"{reply_html}\n<p>{html.escape(note)}</p>"
+
             message = EmailMessage()
             message.set_content(reply_plaintext)
 
             if reply_html:
                 message.add_alternative(reply_html, subtype="html")
-
-
-            me = self.user.lower()
 
             # Use plus-tagged From address for user context
             if user_tag and user_tag != "default":
@@ -275,18 +358,10 @@ class EmailClient:
 
             logger.debug(f"Replying to email as: {from_address}")
 
-            # Strip self and any plus-tagged variants from recipients
-            base_local = me.split('@')[0].split('+')[0]
-            base_domain = me.split('@')[1] if '@' in me else ''
-            message['To'] = ", ".join([
-                address for address in email.From
-                if not ('@' in address
-                        and address.split('@')[0].split('+')[0].lower() == base_local
-                        and address.split('@')[1].lower() == base_domain)
-            ])
+            message['To'] = ", ".join(to)
+            if cc:
+                message['Cc'] = ", ".join(cc)
             message['From'] = from_address
-            # Exclude Cc to prevent exposing other users' plus-tagged addresses
-            # message['Cc'] omitted intentionally for multi-user privacy
             message['Subject'] = subject or email.subject
             message['References'] = email.message_id
             message['In-Reply-To'] = email.message_id
@@ -433,25 +508,39 @@ class EmailClient:
             logger.warning(f"Failed to load webmaster config {config_file}: {e}")
 
     @staticmethod
+    def is_auto_reply(headers):
+        """True for machine-sent mail (out-of-office, vacation responders, lists),
+        which must never be acted on or answered: the answer could loop."""
+        auto_submitted = str(headers.get("Auto-Submitted", "") or "").strip().lower()
+        if auto_submitted and auto_submitted != "no":
+            return True
+        if headers.get("X-Autoreply") or headers.get("X-Autorespond"):
+            return True
+        precedence = str(headers.get("Precedence", "") or "").strip().lower()
+        return precedence in ("auto_reply", "bulk", "list", "junk")
+
+    @staticmethod
     def extract_email_address(emails):
-        """Extracts the email address from the sender's email.
-        
+        """Extracts the email addresses from address headers.
+
+        Only the address part of each entry is kept: text in a display name,
+        even one that looks like an address, is never taken as a recipient.
+
         Args:
-            emails: A string or list of email addresses/headers
-            
+            emails: A header string, or a list of header strings or addresses
+
         Returns:
             list: List of extracted email addresses
         """
         if emails is None:
             return []
-        if isinstance(emails, list):
-            # Flatten list of addresses
-            result = []
-            for email_str in emails:
-                result.extend(re.findall(r'[\w\.\+-]+@[\w\.-]+\b', email_str or ''))
-            return result
-        return re.findall(r'[\w\.\+-]+@[\w\.-]+\b', emails)
-        
+        values = emails if isinstance(emails, list) else [emails]
+        return [
+            address.strip()
+            for _name, address in getaddresses([str(v) for v in values if v])
+            if "@" in address
+        ]
+
 
 # Example usage:
 # receiver = GmailEventReceiver()

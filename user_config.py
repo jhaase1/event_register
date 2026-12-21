@@ -30,7 +30,7 @@ def load_user_config(user_tag):
         logger.error(f"Error loading config for {user_tag}: {e}")
         return None
 
-def is_sender_allowed(sender_email, user_tag):
+def is_sender_allowed(sender_email, user_tag, normalize=None):
     """Checks if the sender is authorized to act on behalf of the user_tag.
     
     Security: Every user (including 'default') must have explicit authorization.
@@ -40,6 +40,8 @@ def is_sender_allowed(sender_email, user_tag):
     Args:
         sender_email: The email address of the sender.
         user_tag: The user tag being requested (will be normalized to lowercase).
+        normalize: Optional function applied to both sides before comparing,
+            e.g. to match different spellings of the same mailbox.
         
     Returns:
         bool: True if authorized, False otherwise.
@@ -66,8 +68,9 @@ def is_sender_allowed(sender_email, user_tag):
         return False
         
     # Normalize for comparison
-    sender_norm = sender_email.lower().strip()
-    allowed_norm = [s.lower().strip() for s in authorized_senders]
+    norm = normalize or (lambda address: address.lower().strip())
+    sender_norm = norm(sender_email)
+    allowed_norm = [norm(s) for s in authorized_senders]
     
     if sender_norm in allowed_norm:
         logger.debug(f"Sender {sender_email} is authorized for user tag '{user_tag}'")

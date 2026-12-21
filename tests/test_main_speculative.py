@@ -194,6 +194,8 @@ def test_unlisted_event_matching_weekly_pattern_is_scheduled_speculatively(monke
     assert row["registration_time"] == expected_open
     assert row["request_ref"] == {
         "from": ["alice@example.com"],
+        "to": ["robin.pickleball.scheduler@gmail.com"],
+        "cc": [],
         "thread_id": "thread-1",
         "message_id": "<msg-1@example.com>",
         "subject": "Please register",
@@ -385,6 +387,30 @@ def test_refresh_confirms_posted_event_with_future_registration(refresh_env):
     assert reply.email.From == ["alice@example.com"]
     assert "posted" in reply.body
     assert refresh_env.registrations == []
+
+
+def test_follow_up_reply_keeps_the_request_emails_other_recipients(refresh_env):
+    db = _open(refresh_env.db_path)
+    db.insert_event(
+        event_date=_date_text(REQUESTED_DAY),
+        time_range=SLOT_TEXT,
+        registration_time=datetime.combine(REQUESTED_DAY - timedelta(days=7), datetime.min.time()).replace(hour=14),
+        user_tag="default",
+        additional_info="Speculative",
+        status="speculative",
+        expected_event_day=REQUESTED_DAY,
+        request_ref=dict(REQUEST_REF, to=["scheduler@example.com", "robin@example.com"], cc=["sam@example.com"]),
+    )
+    db.close()
+    real_time = datetime.combine(REQUESTED_DAY - timedelta(days=7), datetime.min.time()).replace(hour=14)
+    refresh_env.site.outcome = lambda *_a: (real_time, "Intermediate Drop-in - $10")
+
+    main.refresh_schedule_and_confirm_speculative(headless=True)
+
+    reply = refresh_env.client.replies[0]
+    assert reply.email.From == ["alice@example.com"]
+    assert reply.email.To == ["scheduler@example.com", "robin@example.com"]
+    assert reply.email.Cc == ["sam@example.com"]
 
 
 def test_refresh_registers_immediately_when_already_open(refresh_env):

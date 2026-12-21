@@ -1,0 +1,239 @@
+import base64
+import email as email_lib
+from email import policy
+from types import SimpleNamespace
+
+import email_client
+
+SCHEDULER = "scheduler@example.com"
+ALLOWED = {"robin@example.com", "sam@example.com"}
+
+
+class _FakeGmail:
+    def __init__(self):
+        self.sent = None
+
+    def users(self):
+        return self
+
+    def messages(self):
+        return self
+
+    def send(self, userId, body):
+        self.sent = body
+        return self
+
+    def execute(self):
+        return {"id": "sent"}
+
+
+def _reply(monkeypatch, original, user_tag="default", scheduler=SCHEDULER, allowed=ALLOWED):
+    service = _FakeGmail()
+    monkeypatch.setattr(email_client, "build", lambda *_a, **_k: service)
+    monkeypatch.setattr(
+        "user_config.load_user_config",
+        lambda tag: {"email": "owner@example.com", "authorized_senders": sorted(allowed)}
+        if tag == user_tag else None,
+    )
+    client = email_client.EmailClient.__new__(email_client.EmailClient)
+    client.creds = object()
+    client.user = scheduler
+    client.reply_to_email(original, "hello", user_tag=user_tag)
+    raw = base64.urlsafe_b64decode(service.sent["raw"])
+    return email_lib.message_from_bytes(raw, policy=policy.default)
+
+
+def _text(message):
+    return message.get_body(("plain",)).get_content() if message.is_multipart() else message.get_content()
+
+
+def _original(From, To=(), Cc=()):
+    return SimpleNamespace(
+        From=list(From), To=list(To), Cc=list(Cc),
+        id="1", subject="Mon, Jan 4th 9:30a - 11a",
+        message_id="<m@x>", thread_id="t",
+    )
+
+
+def test_reply_goes_to_sender_and_other_recipients(monkeypatch):
+    sent = _reply(monkeypatch, _original(
+        From=["john@example.com"],
+        To=["Scheduler@example.com", "robin@example.com"],
+    ))
+
+    assert sent["To"] == "john@example.com"
+    assert sent["Cc"] == "robin@example.com"
+
+
+def test_reply_never_includes_any_scheduler_address(monkeypatch):
+    sent = _reply(monkeypatch, _original(
+        From=["john@example.com"],
+        To=["scheduler+alice@example.com"],
+        Cc=["SCHEDULER+bob@example.com", "robin@example.com", "scheduler@example.com"],
+    ), user_tag="alice")
+
+    assert sent["To"] == "john@example.com"
+    assert sent["Cc"] == "robin@example.com"
+    assert "alice" not in (sent["Cc"] or "") and "bob" not in (sent["Cc"] or "")
+
+
+def test_reply_drops_duplicate_recipients(monkeypatch):
+    sent = _reply(monkeypatch, _original(
+        From=["john@example.com"],
+        To=["John@example.com", "robin@example.com"],
+        Cc=["robin@example.com"],
+    ))
+
+    assert sent["To"] == "john@example.com"
+    assert sent["Cc"] == "robin@example.com"
+
+
+def test_reply_without_other_recipients_has_no_cc(monkeypatch):
+    sent = _reply(monkeypatch, _original(From=["john@example.com"], To=[SCHEDULER]))
+
+    assert sent["To"] == "john@example.com"
+    assert sent["Cc"] is None
+
+
+def test_stored_request_without_to_or_cc_still_replies_to_sender(monkeypatch):
+    original = SimpleNamespace(
+        From=["john@example.com"], id="1", subject="s", message_id="<m@x>", thread_id="t",
+    )
+
+    sent = _reply(monkeypatch, original)
+
+    assert sent["To"] == "john@example.com"
+    assert sent["Cc"] is None
+
+
+def test_reply_does_not_copy_recipients_unauthorized_for_the_user(monkeypatch):
+    # Only the sender is checked before acting, so a spoofed sender could
+    # otherwise Cc an outsider and get the user's schedule back.
+    sent = _reply(monkeypatch, _original(
+        From=["john@example.com"],
+        To=[SCHEDULER, "robin@example.com"],
+        Cc=["attacker@evil.com"],
+    ))
+
+    assert sent["To"] == "john@example.com"
+    assert sent["Cc"] == "robin@example.com"
+    assert "I didn't copy 1 person" in _text(sent)
+    assert "attacker@evil.com" not in _text(sent)
+
+
+def test_reply_without_user_tag_copies_nobody(monkeypatch):
+    sent = _reply(monkeypatch, _original(
+        From=["john@example.com"], To=["robin@example.com"],
+    ), user_tag=None)
+
+    assert sent["To"] == "john@example.com"
+    assert sent["Cc"] is None
+
+
+def test_gmail_spellings_of_the_scheduler_are_never_copied(monkeypatch):
+    scheduler = "robin.pickleball.scheduler@gmail.com"
+    aliases = [
+        "robinpickleballscheduler+alice@gmail.com",
+        "Robin.Pickleball.Scheduler+bob@googlemail.com",
+        "r.o.b.i.n.pickleball.scheduler@gmail.com",
+    ]
+
+    sent = _reply(monkeypatch, _original(
+        From=["john@example.com"], To=aliases, Cc=["robin@example.com"],
+    ), scheduler=scheduler, allowed=ALLOWED | {a.lower() for a in aliases})
+
+    assert sent["To"] == "john@example.com"
+    assert sent["Cc"] == "robin@example.com"
+
+
+def test_dots_only_ignored_for_gmail(monkeypatch):
+    sent = _reply(monkeypatch, _original(
+        From=["john@example.com"], To=["sch.eduler@example.com", "robin@example.com"],
+    ), allowed=ALLOWED | {"sch.eduler@example.com"})
+
+    assert sent["Cc"] == "sch.eduler@example.com, robin@example.com"
+
+
+def test_recipient_authorized_under_another_gmail_spelling_is_copied(monkeypatch):
+    sent = _reply(monkeypatch, _original(
+        From=["john@example.com"], To=[SCHEDULER, "RobinRyan@googlemail.com"],
+    ), allowed={"robin.ryan@gmail.com"})
+
+    assert sent["Cc"] == "RobinRyan@googlemail.com"
+    assert "didn't copy" not in _text(sent)
+
+
+def test_same_mailbox_twice_is_copied_once(monkeypatch):
+    sent = _reply(monkeypatch, _original(
+        From=["john@example.com"], To=["robin.ryan@gmail.com"], Cc=["robinryan@gmail.com"],
+    ), allowed={"robin.ryan@gmail.com"})
+
+    assert sent["Cc"] == "robin.ryan@gmail.com"
+
+
+def test_left_off_note_is_added_to_html_too(monkeypatch):
+    service = _FakeGmail()
+    monkeypatch.setattr(email_client, "build", lambda *_a, **_k: service)
+    monkeypatch.setattr(
+        "user_config.load_user_config",
+        lambda tag: {"email": "owner@example.com", "authorized_senders": []},
+    )
+    client = email_client.EmailClient.__new__(email_client.EmailClient)
+    client.creds = object()
+    client.user = SCHEDULER
+    client.reply_to_email(
+        _original(From=["john@example.com"], To=["<x>@evil.com"]),
+        "hello", reply_html="<p>hello</p>", user_tag="default",
+    )
+    sent = email_lib.message_from_bytes(
+        base64.urlsafe_b64decode(service.sent["raw"]), policy=policy.default
+    )
+
+    assert sent["Cc"] is None
+    html_body = sent.get_body(("html",)).get_content()
+    assert "I didn&#x27;t copy 1 person" in html_body
+    assert "evil.com" not in html_body
+
+
+def test_plus_tag_is_a_separate_mailbox_outside_gmail(monkeypatch):
+    sent = _reply(monkeypatch, _original(
+        From=["john@example.com"], To=[SCHEDULER, "ops+external@corp.com", "ops@corp.com"],
+    ), allowed={"ops@corp.com"})
+
+    assert sent["Cc"] == "ops@corp.com"
+    assert "I didn't copy 1 person" in _text(sent)
+
+
+def test_plus_tagged_scheduler_is_never_copied_on_any_domain(monkeypatch):
+    sent = _reply(monkeypatch, _original(
+        From=["john@example.com"], To=["Scheduler+alice@example.com", "robin@example.com"],
+    ), allowed=ALLOWED | {"scheduler+alice@example.com"})
+
+    assert sent["Cc"] == "robin@example.com"
+
+
+def test_display_name_that_looks_like_an_address_is_not_a_recipient():
+    parsed = email_client.EmailClient.extract_email_address(
+        '"robin@example.com" <robin.personal@other.com>, Bob <bob@x.com>'
+    )
+
+    assert parsed == ["robin.personal@other.com", "bob@x.com"]
+
+
+def test_only_first_from_address_skips_the_authorization_check(monkeypatch):
+    sent = _reply(monkeypatch, _original(
+        From=["john@example.com", "outsider@evil.com"], To=[SCHEDULER, "robin@example.com"],
+    ))
+
+    assert sent["To"] == "john@example.com"
+    assert sent["Cc"] == "robin@example.com"
+
+
+def test_auto_reply_headers_are_detected():
+    is_auto = email_client.EmailClient.is_auto_reply
+
+    assert is_auto({"Auto-Submitted": "auto-replied"})
+    assert is_auto({"X-Autoreply": "yes"})
+    assert is_auto({"Precedence": "bulk"})
+    assert not is_auto({"Auto-Submitted": "no"})
+    assert not is_auto({})
