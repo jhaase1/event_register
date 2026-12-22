@@ -213,7 +213,9 @@ class EmailClient:
                     email_message = email.message_from_bytes(raw_bytes)
 
                     subject = self.read_subject(raw_bytes, email_message)
-                    message_id = email_message["Message-ID"]
+                    # str(): a header with raw non-ASCII bytes comes back as a
+                    # Header object, which can't be sent or stored as JSON.
+                    message_id = self._header_text(email_message["Message-ID"])
 
                     address_fields = {
                         field: self.extract_email_address(
@@ -240,7 +242,9 @@ class EmailClient:
                         id=id,
                         thread_id=thread_id,
                         message_id=message_id,
-                        in_reply_to=email_message.get("In-Reply-To") or email_message.get("References"),
+                        in_reply_to=self._header_text(
+                            email_message.get("In-Reply-To") or email_message.get("References")
+                        ),
                         auto_reply=self.is_auto_reply(email_message),
                     )
                 except Exception:
@@ -743,6 +747,13 @@ class EmailClient:
         return address if ADDRESS_RE.fullmatch(address) else None
 
     @staticmethod
+    def _header_text(value):
+        """A header's value as one line of text, or None when it is absent."""
+        if value is None:
+            return None
+        return re.sub(r"[\r\n]+[ \t]*", " ", str(value)).strip()[:MAX_HEADER_CHARS] or None
+
+    @staticmethod
     def extract_email_address(emails, strict=False):
         """Extracts the email addresses from address headers.
 
@@ -768,7 +779,13 @@ class EmailClient:
         for value in values:
             if not value:
                 continue
-            for part in EmailClient._split_address_header(str(value)[:MAX_HEADER_CHARS]):
+            value = str(value)
+            if len(value) > MAX_HEADER_CHARS:
+                if strict:
+                    # What lies past the cap would go unread: names nobody.
+                    return []
+                logger.warning(f"Address header over {MAX_HEADER_CHARS} characters; reading only its start.")
+            for part in EmailClient._split_address_header(value[:MAX_HEADER_CHARS]):
                 address = EmailClient._entry_address(part)
                 if strict and address is None and part.strip():
                     return []

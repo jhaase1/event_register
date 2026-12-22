@@ -687,3 +687,42 @@ def test_two_from_headers_name_nobody(monkeypatch):
     [message] = client.read_new_emails()
     assert message.From == []
     assert message.To == ["bot@gmail.com"]
+
+
+def test_strict_from_past_the_cap_names_nobody():
+    header = "<trusted@contact.com>," + " " * email_client.MAX_HEADER_CHARS + "<evil@x.com>"
+
+    assert email_client.EmailClient.extract_email_address(header, strict=True) == []
+
+
+def test_non_ascii_message_id_is_read_as_text(monkeypatch):
+    raw = (
+        "From: j@x.com\nTo: bot@gmail.com\nSubject: Jan 5 1-2pm\n"
+        "Message-ID: <caf\u00e9@b>\nIn-Reply-To: <caf\u00e9@c>\n\nx"
+    ).encode("utf-8")
+
+    class Gmail:
+        def users(self):
+            return self
+
+        def messages(self):
+            return self
+
+        def list(self, **_k):
+            self.result = {"messages": [{"id": "m1"}]}
+            return self
+
+        def get(self, **_k):
+            self.result = {"id": "m1", "raw": base64.urlsafe_b64encode(raw).decode(), "threadId": "t"}
+            return self
+
+        def execute(self):
+            return self.result
+
+    monkeypatch.setattr(email_client, "build", lambda *_a, **_k: Gmail())
+    client = email_client.EmailClient.__new__(email_client.EmailClient)
+    client.creds = object()
+
+    [message] = client.read_new_emails()
+    assert isinstance(message.message_id, str)
+    assert isinstance(message.in_reply_to, str)
