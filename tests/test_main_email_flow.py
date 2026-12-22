@@ -33,8 +33,8 @@ class FakeEvents:
     def was_redirected(self, thread_id, sender):
         return (thread_id, sender) in getattr(self, "_redirected", {})
 
-    def was_redirected_since(self, sender, since):
-        return any(
+    def count_redirects_since(self, sender, since):
+        return sum(
             s == sender and when >= since for (_t, s), when in getattr(self, "_redirected", {}).items()
         )
 
@@ -503,20 +503,20 @@ def test_failure_on_an_automatic_email_is_never_answered(monkeypatch):
     assert fake_client.replied_ids == []
 
 
-def test_header_less_replies_are_redirected_at_most_once_a_day_across_threads(monkeypatch):
+def test_sender_is_redirected_at_most_three_times_a_day_across_threads(monkeypatch):
     emails = []
-    for n in range(3):
-        email = _make_email(f"ooo-{n}", subject="Re: Event Registration Cancellation")
+    for n in range(5):
+        email = _make_email(f"ack-{n}", subject=f"[Ticket #{n}] received")
         email.thread_id = f"thread-{n}"
         email.From = ["robin@example.com"]
-        email.in_reply_to = None
+        email.in_reply_to = f"<bot-{n}@x>"
         emails.append(email)
 
     client, _events = _redirect_run(monkeypatch, emails)
 
-    assert client.replied_ids == ["ooo-0"]
-    assert client.auto_submitted_flags == [True]
-    assert client.archived_ids == ["ooo-0", "ooo-1", "ooo-2"]
+    assert client.replied_ids == ["ack-0", "ack-1", "ack-2"]
+    assert client.auto_submitted_flags == [True, True, True]
+    assert client.archived_ids == [f"ack-{n}" for n in range(5)]
 
 
 def test_sender_told_over_a_day_ago_is_told_again_in_a_new_thread(monkeypatch):

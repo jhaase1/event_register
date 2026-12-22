@@ -352,8 +352,9 @@ def test_redirects_are_remembered_per_sender_per_thread(tmp_path):
         assert db.was_redirected("thread-1", "robin@x.com")
         assert not db.was_redirected("thread-1", "john@x.com")
         assert not db.was_redirected("thread-2", "robin@x.com")
-        assert db.was_redirected_since("robin@x.com", datetime.now() - timedelta(days=1))
-        assert not db.was_redirected_since("robin@x.com", datetime.now() + timedelta(minutes=1))
-        assert not db.was_redirected_since("john@x.com", datetime.now() - timedelta(days=1))
+        db.mark_redirected("thread-2", "robin@x.com", when=datetime.now() - timedelta(days=2))
+        assert db.count_redirects_since("robin@x.com", datetime.now() - timedelta(days=1)) == 1
+        assert db.count_redirects_since("robin@x.com", datetime.now() - timedelta(days=3)) == 2
+        assert db.count_redirects_since("john@x.com", datetime.now() - timedelta(days=1)) == 0
     finally:
         db.close()
