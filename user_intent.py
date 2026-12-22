@@ -10,7 +10,7 @@ REDIRECT_TEXT = (
     "I only act on new emails, not replies or forwards, so I didn't act on this one. "
     "To change a registration, send me a new email (not a reply or forward, and "
     'without "Re:" or "Fwd:" at the start of the subject) with the date and time. '
-    "I won't answer further replies in this thread, and answer these at most once a day."
+    "I won't answer further replies in this thread."
 )
 
 # Reply and forward prefixes, possibly stacked: "Re:", "AW:", "SV:", "RE[2]:",
@@ -29,11 +29,13 @@ FORWARD_MARKER_RE = re.compile(
     # [ \t], not \s: a match must not run on across lines of bare ">".
     r"^(?:>[ \t]*)*(?:"
     r"-{2,}[ \t]*(?:Forwarded message|Original Message)[ \t]*-{2,}"
-    # Any dashed banner, so translated ones count ("--- Message transf\u00e9r\u00e9 ---").
-    # Taking a new email for a forward only means it gets the redirect.
-    r"|-{5,}[^-\n]{1,80}-{5,}[ \t]*$"
-    # Outlook: a line of underscores, then its header block ("From:", "Da:").
-    r"|_{10,}[ \t]*\n(?:>[ \t]*)*[^\s:]{1,20}:"
+    # A dashed banner (translated, "--- Messaggio inoltrato ---") or Outlook's
+    # line of underscores, then a header block with a subject line in it. A
+    # PGP block or a signature rule with "Mobile:" under it has no subject.
+    r"|(?:-{5,}[^-\n]{1,80}-{5,}|_{10,})[ \t]*\n"
+    r"(?:(?:>[ \t]*)*[^\n:]{1,30}:[^\n]*\n){0,8}?(?:>[ \t]*)*"
+    r"(?:Subject|Betreff|Objet|Asunto|Oggetto|Onderwerp|Assunto|\u00c4mne|Emne|Aihe|Temat|Konu)"
+    r"[ \t]*:"
     r"|Begin forwarded message:|D\u00e9but du message r\u00e9exp\u00e9di\u00e9|"
     r"Anfang der weitergeleiteten Nachricht|Inicio del mensaje reenviado|"
     r"Inizio messaggio inoltrato|Begin doorgestuurd bericht)",

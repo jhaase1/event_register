@@ -503,12 +503,13 @@ def test_failure_on_an_automatic_email_is_never_answered(monkeypatch):
     assert fake_client.replied_ids == []
 
 
-def test_sender_is_redirected_at_most_once_a_day_across_threads(monkeypatch):
+def test_header_less_replies_are_redirected_at_most_once_a_day_across_threads(monkeypatch):
     emails = []
     for n in range(3):
         email = _make_email(f"ooo-{n}", subject="Re: Event Registration Cancellation")
         email.thread_id = f"thread-{n}"
         email.From = ["robin@example.com"]
+        email.in_reply_to = None
         emails.append(email)
 
     client, _events = _redirect_run(monkeypatch, emails)
@@ -526,3 +527,18 @@ def test_sender_told_over_a_day_ago_is_told_again_in_a_new_thread(monkeypatch):
     client, _events = _redirect_run(monkeypatch, [email], events=events)
 
     assert client.replied_ids == ["robin-1"]
+
+
+
+def test_a_real_reply_in_another_thread_is_still_answered_there(monkeypatch):
+    emails = []
+    for n in range(2):
+        email = _make_email(f"reply-{n}", subject="Re: Event Registration: Jan 4 1-2pm")
+        email.thread_id = f"thread-{n}"
+        email.From = ["alice@example.com"]
+        email.in_reply_to = f"<bot-{n}@x>"
+        emails.append(email)
+
+    client, _events = _redirect_run(monkeypatch, emails)
+
+    assert client.replied_ids == ["reply-0", "reply-1"]

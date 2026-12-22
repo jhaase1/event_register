@@ -523,7 +523,6 @@ class EmailClient:
 
             message['To'] = me
             message['From'] = from_address
-            message['Auto-Submitted'] = 'auto-generated'
             message['Subject'] = subject
 
             encoded_message = base64.urlsafe_b64encode(message.as_bytes()).decode()
@@ -545,7 +544,6 @@ class EmailClient:
                     wm_message.set_content(body)
                     wm_message['To'] = self.webmaster
                     wm_message['From'] = from_address
-                    wm_message['Auto-Submitted'] = 'auto-generated'
                     wm_message['Subject'] = subject
 
                     encoded_wm = base64.urlsafe_b64encode(wm_message.as_bytes()).decode()

@@ -147,11 +147,19 @@ def test_comma_and_spaces_between_date_and_time_still_match():
 
 
 @pytest.mark.parametrize("body", [
-    "FYI\n\n________________________________\nDa: Robin\nOggetto: Event Registration: Dec 3 1p-2p\n",
-    "FYI\n\n---------- Messaggio inoltrato ---------\nDa: Robin\nDec 3 1p-2p",
+    "FYI\n\n________________________________\nDa: Robin\nInviato: ieri\nOggetto: Event Registration: Dec 3 1p-2p\n",
+    "FYI\n\n---------- Messaggio inoltrato ---------\nDa: Robin\nData: ieri\nOggetto: x\nA: me\n\nDec 3 1p-2p",
     "FYI\n\nD\u00e9but du message r\u00e9exp\u00e9di\u00e9 :\nDec 3 1p-2p",
 ])
 def test_localized_and_outlook_forwards_never_act(body):
     email = _email("I: Event Registration: Dec 3 1p-2p", body)
 
     assert extract_user_intent(email) == ("redirect", None)
+
+
+@pytest.mark.parametrize("body", [
+    "-----BEGIN PGP SIGNED MESSAGE-----\nHash: SHA256\n\nJan 4 1p-2p",
+    "Please register Jan 4 1p-2p\n\n__________\nMobile: 555\nTel: 444\nEmail: me@x.com\n",
+])
+def test_banners_without_a_header_block_are_not_forwards(body):
+    assert extract_user_intent(_email("Hello", body)) == ("add", ("Jan 4", "1p-2p"))

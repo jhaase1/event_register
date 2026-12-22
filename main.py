@@ -140,9 +140,9 @@ EMAIL_FAILURE_RETENTION_DAYS = 7
 # The redirect promises not to answer further replies in its thread, so it is
 # remembered far longer than failure counts.
 REDIRECT_RETENTION_DAYS = 180
-# A sender is told "send a new email" at most this often, in any thread: a
-# responder that drops reply headers starts a new thread each time, so the
-# once-per-thread record alone could answer it every time.
+# A reply without reply headers is answered at most this often per sender,
+# in any thread: a responder that drops them starts a new thread each time,
+# so the once-per-thread record alone could answer it every time.
 REDIRECT_MIN_INTERVAL = timedelta(days=1)
 
 # A speculative row found "not open yet" this many times stops going back to
@@ -1406,8 +1406,12 @@ def check_for_new_event(headless=True, pending_open=None):
                     # marking itself automatic must not loop with the bot.
                     sender = mailbox(email.From[0])
                     try:
-                        told = events.was_redirected(email.thread_id, sender) or events.was_redirected_since(
-                            sender, datetime.now() - REDIRECT_MIN_INTERVAL
+                        told = events.was_redirected(email.thread_id, sender) or (
+                            # Header-less replies (a responder that strips them
+                            # starts a new thread each time) are also capped per
+                            # day; a person's reply in another thread is not.
+                            not getattr(email, "in_reply_to", None)
+                            and events.was_redirected_since(sender, datetime.now() - REDIRECT_MIN_INTERVAL)
                         )
                     except Exception:
                         # Fail closed: answering without the record could loop.
