@@ -27,8 +27,16 @@ REPLY_OR_FORWARD_PREFIX_RE = re.compile(
 # Where forwarded text starts, for forwards whose prefix isn't known.
 FORWARD_MARKER_RE = re.compile(
     # [ \t], not \s: a match must not run on across lines of bare ">".
-    r"^(?:>[ \t]*)*(?:-{2,}[ \t]*(?:Forwarded message|Original Message)[ \t]*-{2,}"
-    r"|Begin forwarded message:)",
+    r"^(?:>[ \t]*)*(?:"
+    r"-{2,}[ \t]*(?:Forwarded message|Original Message)[ \t]*-{2,}"
+    # Any dashed banner, so translated ones count ("--- Message transf\u00e9r\u00e9 ---").
+    # Taking a new email for a forward only means it gets the redirect.
+    r"|-{5,}[^-\n]{1,80}-{5,}[ \t]*$"
+    # Outlook: a line of underscores, then its header block ("From:", "Da:").
+    r"|_{10,}[ \t]*\n(?:>[ \t]*)*[^\s:]{1,20}:"
+    r"|Begin forwarded message:|D\u00e9but du message r\u00e9exp\u00e9di\u00e9|"
+    r"Anfang der weitergeleiteten Nachricht|Inicio del mensaje reenviado|"
+    r"Inizio messaggio inoltrato|Begin doorgestuurd bericht)",
     re.MULTILINE | re.IGNORECASE,
 )
 

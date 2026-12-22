@@ -133,6 +133,10 @@ def test_hostile_bodies_are_read_quickly():
     extract_user_intent(_email("re" + " " * 100000 + "x", ""))
     extract_user_intent(_email("Hello", "Jan 1 1" + " " * 100000 + "x"))
     extract_user_intent(_email("Hello", "Jan" + " " * 100000 + "x"))
+    extract_user_intent(_email("Hello", "-" * 100000 + "x"))
+    extract_user_intent(_email("Hello", "_" * 100000 + "x"))
+    extract_user_intent(_email("Hello", "> " * 100000 + "x"))
+    extract_user_intent(_email("Hello", ("-----" + "x" * 79) * 2000))
 
     assert time.perf_counter() - start < 2
 
@@ -140,3 +144,14 @@ def test_hostile_bodies_are_read_quickly():
 def test_comma_and_spaces_between_date_and_time_still_match():
     assert extract_user_intent(_email("Jan 4 ,  9:30a - 11a", "")) == ("add", ("Jan 4", "9:30a - 11a"))
     assert extract_user_intent(_email("Jan 4,9:30a - 11a", "")) == ("add", ("Jan 4", "9:30a - 11a"))
+
+
+@pytest.mark.parametrize("body", [
+    "FYI\n\n________________________________\nDa: Robin\nOggetto: Event Registration: Dec 3 1p-2p\n",
+    "FYI\n\n---------- Messaggio inoltrato ---------\nDa: Robin\nDec 3 1p-2p",
+    "FYI\n\nD\u00e9but du message r\u00e9exp\u00e9di\u00e9 :\nDec 3 1p-2p",
+])
+def test_localized_and_outlook_forwards_never_act(body):
+    email = _email("I: Event Registration: Dec 3 1p-2p", body)
+
+    assert extract_user_intent(email) == ("redirect", None)

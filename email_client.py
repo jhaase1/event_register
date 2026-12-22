@@ -33,6 +33,10 @@ ADDRESS_RE = re.compile(
     r"@[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)+"
 )
 
+# Text that some reader might take for an address: something, "@", then a
+# dotted domain. One "[^@\s]*" run between fixed characters: linear.
+_ADDRESS_LIKE = re.compile(r"[^@\s]@[^@\s]*\.[^@\s]")
+
 # Every unread email is parsed before any sender check, so cap what is read.
 MAX_BODY_BYTES = 200_000
 MAX_HEADER_CHARS = 10_000
@@ -726,10 +730,10 @@ class EmailClient:
             # No "." in the domain's classes, so a run of dots can't backtrack.
             if re.fullmatch(r"[^\s@<>\"']+@[^\s@<>\"'.]+(?:\.[^\s@<>\"'.]+)+", t.strip(",;'\""))
         ]
-        # Anything else with text on both sides of an "@" (a bracket left
-        # open, a stray ">") may be read as an address elsewhere: ambiguous.
-        # A lone "@" or "@handle" in a name is fine.
-        if sum(bool(re.search(r"[^@\s]@[^@\s]", t)) for t in outside.split()) != len(outside_tokens):
+        # Anything else address-like (a bracket left open, a stray ">") may
+        # be read as an address elsewhere: ambiguous. A lone "@", "@handle"
+        # or "Team@Acme" in a name is fine.
+        if sum(bool(_ADDRESS_LIKE.search(t)) for t in outside.split()) != len(outside_tokens):
             return None
         if brackets:
             address = brackets[-1].strip()
@@ -787,7 +791,9 @@ class EmailClient:
                 logger.warning(f"Address header over {MAX_HEADER_CHARS} characters; reading only its start.")
             for part in EmailClient._split_address_header(value[:MAX_HEADER_CHARS]):
                 address = EmailClient._entry_address(part)
-                if strict and address is None and part.strip():
+                # An unreadable entry holding nothing address-like is part of
+                # a name with a comma in it ("Smith, John <j@x.com>").
+                if strict and address is None and _ADDRESS_LIKE.search(part):
                     return []
                 if address and address.lower() not in (a.lower() for a in result):
                     result.append(address)

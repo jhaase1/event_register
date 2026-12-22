@@ -726,3 +726,10 @@ def test_non_ascii_message_id_is_read_as_text(monkeypatch):
     [message] = client.read_new_emails()
     assert isinstance(message.message_id, str)
     assert isinstance(message.in_reply_to, str)
+
+
+def test_strict_from_with_a_comma_or_at_in_the_name_is_read():
+    extract = email_client.EmailClient.extract_email_address
+
+    assert extract("Smith, John <john@x.com>", strict=True) == ["john@x.com"]
+    assert extract("Team@Acme <x@acme.com>", strict=True) == ["x@acme.com"]
